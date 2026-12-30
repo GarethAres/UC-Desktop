@@ -1,21 +1,20 @@
-# 验证记录
+# Session 接口验证
 
-日期：2026-12-11。环境：Linux x64、Python 3.13、Node.js 24、Electron 45.7.0。
+使用 Node.js 24、pnpm 11、Linux x64 和内层 UCAgent 的 Python 3.12 虚拟环境。
 
-## 已完成验证
+## 自动化检查
 
-- TypeScript 类型检查、Prettier 检查和生产构建通过。
-- Linux 便携启动器在正常沙箱设置、全新配置目录下直接启动成功。
-- 桌面单元测试：认证与项目身份、提交去重身份、执行控制身份、稳定 Console 会话、文件路径边界、事件去重与重置、无 shell 配置时的工具 PATH。
-- UCAgent 回归覆盖 Global 启动、TUI、会话传输、暂停/继续、展示和关闭流程。桌面接口测试覆盖认证、队列持久化与重试、过期执行拒绝、作用域隔离、恢复/预算/审核参数以及 headless 启动约束。
-- 集成测试使用真实 Global/Master/Super/Sub 进程和确定性模型决策：创建 Alpha/Beta 两个任务、读取实际产物、Sub 输出隔离、指导、人工审核、Master 验收、完成通知、关闭和重新打开项目。
-- 源码版和 Linux 便携包 Electron 窗口测试均通过（包括使用同一便携包重开项目）：Global 首页、自然语言发送、真实 Super/Sub 切换、草稿保持、文件阅读、指导、审核恢复、任务结果、保存日志、自动重开项目、renderer 隔离以及安全关闭。
-- 本机已配置的真实 OpenCode 1.19.3 模型跑通 Global → StartSuper → Super → Sub，读取 Alpha.v、写入 out/result.md，通过实际文件检查和人工审核，最终由 Master 接受成功结果。
+- `pnpm test` 覆盖会话身份、认证、请求字段、任务增量更新、事件隔离与路径限制。
+- `pnpm build` 运行 TypeScript 类型检查并生成 Electron 应用。
+- `pnpm test:integration` 使用临时项目验证 Global、Master、Single、Super 和 Sub，检查用户消息重试、文件、操作结果、人工审核、拒绝过期审核、完成通知、日志和重开项目。
+- `pnpm test:desktop` 通过 Playwright 运行 Electron，检查任务切换、草稿、文件、指导、人工审核、重新连接和上下文隔离。需要 X11 显示服务，也可使用 xvfb-run。
+- `pnpm test:browser` 在无 preload 的 Chromium 中测试访问码和来源限制、新建任务、阶段产物、Console、待办审核、只读验收快照、执行与 Sub 历史和窄屏导航。
+- `pnpm test` 同时检查 ToffeeUT 摘要的失败记录、覆盖率缺失和零值、无效数据。统计测试使用合成数据，不作为 DUT 验证结论。
+- `pnpm package` 生成 Linux 便携包。用 `UC_DESKTOP_PACKAGED=release/UC-DeskTop-linux-x64 pnpm test:desktop` 检查打包后的程序。
+- 在内层 UCAgent 目录运行 `.venv/bin/python -m pytest -q tests/test_session_resources.py tests/test_agent_session_transport.py tests/test_runtime_views.py tests/test_global_*.py` 检查会话、恢复、历史和控制契约。
 
-真实模型验证使用小型文件工作流，没有运行 DUT 仿真。确定性测试后端只替换模型决策，未替换任务调度、工具、Checker 或验收门禁。
+测试后端仅替换模型决策。工作流使用小型文件检查，实际执行调度、工具调用、人工审核和证据验收。测试在独立临时项目中运行，退出时检查项目标记并释放测试任务和自动 Master。
 
-## 范围限制
+## 范围
 
-未验证 Windows/macOS、远程部署或真实 DUT 的完整 EDA 流程。没有声称可恢复无限聊天历史；接口缓冲、队列窗口和日志尾部都有限。实际项目仍取决于现有模型、插件、工作流和 EDA 环境。
-
-独立命令见 README。真实模型测试需要显式运行，不属于默认测试套件。
+真实模型、完整 DUT 仿真和 EDA 工具链需要另行验证。历史对话、事件和日志都受后端保留窗口限制。

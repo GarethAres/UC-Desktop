@@ -5,6 +5,7 @@ export interface Transcript {
   cursor?: number;
   rows: EventRow[];
   notice: string;
+  unavailable?: string;
 }
 export function appendPage(previous: Transcript, page: EventPage): Transcript {
   let rows =
@@ -43,6 +44,11 @@ export function grouped(rows: EventRow[]): EventRow[] {
       row.message_role === last.message_role &&
       row.tool_call_id === last.tool_call_id &&
       row.kind === last.kind &&
+      row.client_id === last.client_id &&
+      row.task_id === last.task_id &&
+      row.sub_id === last.sub_id &&
+      row.sub_attempt === last.sub_attempt &&
+      row.operation_id === last.operation_id &&
       (last.content ?? last.text).length + body.length < 100000
     ) {
       last.content = (last.content ?? last.text) + body;

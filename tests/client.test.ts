@@ -23,22 +23,35 @@ test("desktop transport authenticates Global and retains message and execution i
       : null;
     requests.push({ url: req.url!, body });
     res.setHeader("content-type", "application/json");
-    if (req.url === "/api/ui-meta")
+    if (req.url?.startsWith("/api/ui-meta?"))
       res.end(
         JSON.stringify({ data: { product: "UCAgent", version: "test" } }),
       );
-    else if (req.url === "/api/global")
+    else if (req.url === "/api/session")
       res.end(
         JSON.stringify({
-          role: "global",
+          agent_role: "global",
+          client_id: "controller",
+          capabilities: [
+            "actor_logs",
+            "task_changes",
+            "actor_history",
+            "actor_files",
+            "operation_query",
+            "review",
+            "command_confirmation",
+            "workbench",
+            "messages",
+            "guidance",
+          ],
           protocol: 1,
-          project: "/project",
-          runtime: { instance: "ready" },
+          workspace_dir: "/project/workspace",
+          instance: "ready",
         }),
       );
     else if (
-      req.url?.endsWith("/actions") &&
-      body.expected_client_id === "old"
+      req.url?.startsWith("/api/session/action?") &&
+      body.client_id === "old"
     ) {
       res.writeHead(409);
       res.end(JSON.stringify({ detail: "Execution changed" }));
@@ -60,22 +73,30 @@ test("desktop transport authenticates Global and retains message and execution i
     submissionId: "retry-id",
   });
   assert.deepEqual(requests.at(-1), {
-    url: "/api/global/messages",
-    body: { text, submission_id: "retry-id" },
+    url: "/api/session/action?expected_client_id=controller",
+    body: {
+      action: "message",
+      message: text,
+      submission_id: "retry-id",
+      session_id: client.info.id,
+    },
   });
   await client.request({
     connectionId: client.info.id,
     action: "events",
     taskId: "task-1",
-    workerId: "stage-001-sub-001",
+    subId: "stage-001-sub-001",
+    subAttempt: 3,
     clientId: "run-one",
-    channel: "activity",
+    channel: "message",
     after: 42,
     generation: "generation",
   });
   const url = new URL(requests.at(-1)!.url, "http://localhost");
-  assert.equal(url.pathname, "/api/global/tasks/task-1/events");
-  assert.equal(url.searchParams.get("worker_id"), "stage-001-sub-001");
+  assert.equal(url.pathname, "/api/session/events");
+  assert.equal(url.searchParams.get("sub_attempt"), "3");
+  assert.equal(url.searchParams.get("expected_client_id"), "controller");
+  assert.equal(url.searchParams.get("sub_id"), "stage-001-sub-001");
   assert.equal(url.searchParams.get("client_id"), "run-one");
   await assert.rejects(
     () =>
@@ -83,10 +104,9 @@ test("desktop transport authenticates Global and retains message and execution i
         connectionId: client.info.id,
         action: "act",
         taskId: "task-1",
+        clientId: "old",
         body: {
           action: "pause",
-          control_id: "click-one",
-          expected_client_id: "old",
         },
       }),
     /409.*Execution changed/,
@@ -191,5 +211,88 @@ test("backend children use selected Python and explicit tools even without a she
     () =>
       backendEnvironment({ ...input, toolPath: path.join(root, "missing") }),
     /ENOENT/,
+  );
+});
+
+test("task deltas keep cursor and only reload a page when the source requests reconciliation", async () => {
+  const { refreshTasks } = await import("../src/renderer/taskTree");
+  const current = {
+    agents: [
+      {
+        task_id: "task-2",
+        client_id: "run",
+        stream_id: "task-2/run",
+        status: "running",
+      },
+    ],
+    cursor: "next",
+    first: "first",
+    has_more: true,
+    has_previous: true,
+    watermark: 42,
+  };
+  const selection = { after: "first", before: "" };
+  const changed = await refreshTasks(
+    async (request) => {
+      assert.deepEqual(request, {
+        action: "changes",
+        after: 42,
+        visible: ["task-2"],
+      });
+      return {
+        cursor: 44,
+        updated: [{ ...current.agents[0], status: "paused" }],
+        removed: [],
+        reload_page: false,
+        has_more: false,
+      };
+    },
+    selection,
+    current,
+  );
+  assert.equal(changed.agents[0].status, "paused");
+  assert.equal(changed.watermark, 44);
+  assert.equal(current.agents[0].status, "running");
+  const reconciled = await refreshTasks(
+    async (request) => {
+      if (request.action === "changes")
+        return {
+          cursor: 45,
+          updated: [],
+          removed: ["task-2"],
+          reload_page: true,
+          has_more: false,
+        };
+      assert.deepEqual(request, { action: "tasks", ...selection });
+      return { ...current, agents: [], watermark: 46 };
+    },
+    selection,
+    changed,
+  );
+  assert.equal(reconciled.agents.length, 0);
+  assert.equal(reconciled.watermark, 46);
+  assert.equal(reconciled.cursor, "next");
+});
+
+test("adjacent assistant fragments cannot cross attempts or commands", () => {
+  const row = {
+    id: 1,
+    time: 0,
+    view: "message",
+    text: "first",
+    source: "model",
+    kind: "message",
+    message_id: "m",
+    sub_id: "sub",
+    sub_attempt: 1,
+    operation_id: "op",
+  };
+  assert.equal(
+    grouped([
+      row,
+      { ...row, id: 2, sub_attempt: 2 },
+      { ...row, id: 3, sub_attempt: 2, operation_id: "other" },
+    ]).length,
+    3,
   );
 });

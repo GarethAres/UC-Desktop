@@ -110,9 +110,15 @@ try {
     .waitFor({ state: "hidden", timeout: 30000 });
   await alpha.filter({ hasText: "成功" }).waitFor({ timeout: 120000 });
   await page
+    .getByRole("heading", { name: "历史执行" })
+    .waitFor({ timeout: 20000 });
+  await page
     .getByRole("heading", { name: "保存的文本日志" })
     .waitFor({ timeout: 20000 });
   await page.getByRole("button", { name: "任务详情", exact: true }).click();
+  await page.locator(".inspector").waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "任务详情", exact: true }).click();
+  await page.locator(".inspector").waitFor();
   await page.screenshot({ path: await output("super-page.png") });
   await page.getByRole("button", { name: "← Global", exact: true }).click();
   await page.locator(".notification").first().waitFor({ timeout: 20000 });
@@ -126,6 +132,23 @@ try {
     "utf8",
   );
   assert.equal(prefs.includes("password"), false);
+  await page
+    .getByLabel("向 Global 描述验证需求…", { exact: true })
+    .fill("project-local draft");
+  await page.getByRole("button", { name: "关闭项目", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "项目设置" })
+    .waitFor({ timeout: 30000 });
+  await page.getByRole("button", { name: "打开 Global", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "项目设置" })
+    .waitFor({ state: "hidden", timeout: 130000 });
+  assert.equal(
+    await page
+      .getByLabel("向 Global 描述验证需求…", { exact: true })
+      .inputValue(),
+    "",
+  );
   await page.getByRole("button", { name: "关闭项目", exact: true }).click();
   await page
     .getByRole("dialog", { name: "项目设置" })

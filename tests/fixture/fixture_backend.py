@@ -49,17 +49,25 @@ class FixtureBackend(AgentBackendBase):
         self.turn += 1
         agent = self.vagent
         if hasattr(agent, "global_service"):
-            owner = agent.global_service.runtime
-            item = next(row for row in owner.inbox.items if row["id"] == agent.global_service.delivery["id"])
+            owner = agent.runtime_host.agent_sessions
+            item = owner.inbox.active
             if item["event_id"]:
                 self.emit("Received task update: " + item["text"][:1200])
                 return
-            name = "Beta" if "Beta" in item["text"] else "Alpha"
+            name = next((name for name in ("Alpha", "Beta", "Gamma") if name in item["text"]), None)
+            if not name:
+                self.emit("体验项目仅支持脚本流程。请发送 Verify Alpha、Verify Beta 或 Verify Gamma，或点击「新建任务」。")
+                return
             self.invoke("ListWorkflows")
             self.invoke("ListDUTs")
-            result = self.invoke("StartSuper", workflow="desktop-fixture:verify", dut_name=name,
-                source_workspace=str(owner.workspace / name), instruction=item["text"])
+            result = self.invoke("StartWorkflowTask", agent_mode="single" if name == "Gamma" else "multi", workflow="desktop-fixture:verify", dut_name=name,
+                source_workspace=str(owner.workspace.parent / name), instruction=item["text"])
             self.emit("Global started " + name + " as " + result["task_id"])
+        elif any(tool.name == "Complete" for tool in agent.test_tools):
+            self.emit("Single is inspecting " + agent.dut_name)
+            self.invoke("EditTextFile", path="out/result.md", content="Single evidence for " + agent.dut_name)
+            self.invoke("SetCurrentStageJournal", journal="Wrote Single evidence")
+            self.invoke("Complete")
         elif hasattr(agent, "record"):
             self.emit("Sub is inspecting actual evidence for " + agent.parent.dut_name)
             for _ in range(20):
@@ -77,7 +85,7 @@ class FixtureBackend(AgentBackendBase):
                 return
             self.emit("Super delegates evidence inspection for " + agent.dut_name)
             self.invoke("SubAgentTool", plan_id="plan-" + str(self.turn), planning_token=context["planning_token"],
-                tasks=[{"id": "evidence", "instruction": "Write actual out/result.md evidence, Check and submit."}])
+                tasks=[{"task_ref": "evidence", "instruction": "Write actual out/result.md evidence, Check and submit."}])
 
     def do_work_stream(self, instructions, config):
         """Use the same deterministic decision while publishing normal live output events."""

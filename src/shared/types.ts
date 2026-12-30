@@ -30,20 +30,36 @@ export interface InboxMessage {
 }
 export interface Inbox {
   messages: InboxMessage[];
-  pending: number;
-  active_operation: string | null;
+
   has_previous: boolean;
   first: string;
   history_limited: boolean;
 }
 export interface GlobalState {
-  role: "global";
-  project: string;
-  session_id: string;
-  backend: string;
-  runtime: { instance: string; execution: string };
-  counts: { active: number; waiting_human: number };
-  inbox: Inbox;
+  agent_role: "global";
+  workspace_dir: string;
+  protocol: number;
+  capabilities: string[];
+  client_id: string;
+  instance: string;
+  backend?: string;
+  inbox: {
+    queued: number;
+    active_operation: string | null;
+    interrupted: number;
+    historical: number;
+  };
+}
+export interface Counts {
+  active: number;
+  waiting_human: number;
+}
+export interface Changes {
+  updated: AgentSnapshot[];
+  removed: string[];
+  reload_page: boolean;
+  cursor: number;
+  has_more: boolean;
 }
 export interface Stage {
   index: number;
@@ -73,12 +89,13 @@ export interface Recovery {
   planning?: { used: number; limit: number };
 }
 export interface AgentSnapshot {
+  request_id?: string;
   task_id: string;
   client_id: string;
-  worker_id?: string;
-  attempt?: number;
-  stream_id?: string;
-  role?: string;
+  sub_id?: string;
+  sub_attempt?: number;
+  stream_id: string;
+  agent_role?: string;
   display_name?: string;
   dut_name?: string;
   task_name?: string;
@@ -89,7 +106,11 @@ export interface AgentSnapshot {
   stage_count?: number;
   stages?: Stage[];
   control_revision?: number;
-  children: AgentSnapshot[];
+  children?: AgentSnapshot[];
+  orchestrated?: boolean;
+  workspace_active?: boolean;
+  workflow_actions?: string[];
+  page?: Pick<TaskPage, "cursor" | "first" | "has_more" | "has_previous">;
   mission?: { mission_name?: string; stages?: Stage[]; [key: string]: unknown };
   recovery?: Recovery;
   parent_recovery?: Recovery;
@@ -106,10 +127,14 @@ export interface AgentSnapshot {
   warnings?: unknown[];
   statistics?: Record<string, unknown>;
   instructions?: unknown[];
-  worker_next?: string;
-  worker_first?: string;
-  workers_has_more?: boolean;
-  workers_has_previous?: boolean;
+  tools?: { name: string; call_count: number; is_hot: boolean }[];
+  changed_files?: { path: string; mtime?: number }[];
+  artifacts?: Record<string, { path: string; size: number }> | string[];
+  instruction?: string;
+  summary?: string;
+  started_at?: number;
+  created_at?: number;
+  backend?: string;
   [key: string]: unknown;
 }
 export interface TaskPage {
@@ -132,7 +157,10 @@ export interface EventRow {
   message_role?: string;
   tool_call_id?: string;
   operation_id?: string;
-  worker_id?: string;
+  sub_id?: string;
+  sub_attempt?: number;
+  client_id?: string;
+  task_id?: string;
   session_id?: string;
   truncated?: boolean;
 }
@@ -147,8 +175,11 @@ export interface EventPage {
   message?: string;
 }
 export interface PageTarget {
+  openIssue?: { kind: string; id: string };
   taskId?: string;
-  workerId?: string;
+  subId?: string;
+  subAttempt?: number;
+  historical?: boolean;
   clientId?: string;
 }
 export interface Action {
@@ -157,16 +188,15 @@ export interface Action {
     | "command"
     | "pause"
     | "continue"
-    | "cancel"
+    | "stop"
+    | "resume"
+    | "cancel_foreground"
     | "recover"
     | "review";
-  expected_client_id: string;
-  control_id: string;
+
   message?: string;
   command?: string;
   confirmed?: boolean;
-  session_id?: string;
-  worker_id?: string;
   recovery?: {
     issue_id: string;
     action: string;
@@ -178,9 +208,53 @@ export interface Action {
   approved?: boolean;
   issue_id?: string;
 }
+export interface LaunchRequest {
+  dut_name: string;
+  source_workspace: string;
+  workflow: string;
+  agent_mode: "single" | "multi";
+  instruction: string;
+  launch_profile: string;
+  independent: boolean;
+}
+export interface Catalog {
+  duts: { dut_name: string; source_workspace: string; kind: string }[];
+  workflows: {
+    workflow: string;
+    purpose: string;
+    unavailable?: string;
+    inputs: Record<string, unknown>;
+  }[];
+  launch_profiles: Record<string, unknown>;
+  truncated: boolean;
+}
+export interface FilePreview {
+  path: string;
+  content: string;
+  truncated?: boolean;
+}
+export interface StageOutput {
+  changed_file_statuses: Record<string, string>;
+  output_files: Record<string, string[]>;
+  commit_hash: string | null;
+}
+export interface HistoryPage {
+  history?: AgentSnapshot[];
+  subs?: AgentSnapshot[];
+  cursor: string;
+  first: string;
+  has_more: boolean;
+  has_previous: boolean;
+}
 export interface Request extends PageTarget {
   connectionId: string;
   action:
+    | "catalog"
+    | "issues"
+    | "start"
+    | "history"
+    | "stage"
+    | "artifact"
     | "global"
     | "messages"
     | "send"
@@ -189,6 +263,10 @@ export interface Request extends PageTarget {
     | "snapshot"
     | "events"
     | "logs"
+    | "metadata"
+    | "counts"
+    | "changes"
+    | "children"
     | "files"
     | "file"
     | "operation"
@@ -199,9 +277,13 @@ export interface Request extends PageTarget {
   after?: string | number;
   before?: string;
   generation?: string;
-  channel?: "activity" | "system";
+  visible?: string[];
+  channel?: "message" | "console" | "system";
   path?: string;
   body?: Action;
+  workflow?: LaunchRequest;
+  index?: number;
+  query?: string;
 }
 export type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 export interface DesktopAPI {

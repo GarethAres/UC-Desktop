@@ -8,8 +8,7 @@ const manager = new BackendProcesses(path.resolve("scripts/backend_entry.py"));
 try {
   const cfg = JSON.parse(await readFile(f.settings.config, "utf8"));
   cfg.common.agent.backend = { key_name: "opencode" };
-  cfg.multi.global.launch_profiles.standard.super.agent = {};
-  cfg.multi.sub.roles.worker.agent = {};
+
   await writeFile(f.settings.config, JSON.stringify(cfg));
   const client = await manager.launch(f.settings);
   console.log("LIVE: Global ready with configured OpenCode");
@@ -18,14 +17,12 @@ try {
   await call({
     action: "send",
     submissionId: crypto.randomUUID(),
-    text: "请使用 desktop-fixture:verify 工作流验证本项目 Alpha/ 里的 Alpha。调用 StartSuper，source_workspace 使用项目下 Alpha 的绝对路径，instruction 为：创建 out/result.md，内容说明你读取了 Alpha.v；通过 Check 后提交任务结果，等待人工审核。只启动这一个任务，不用其它工作流，也不用仿真。",
+    text: "请使用 desktop-fixture:verify 工作流验证本项目 Alpha/ 里的 Alpha。调用 StartWorkflowTask，source_workspace 使用项目下 Alpha 的绝对路径，instruction 为：创建 out/result.md，内容说明你读取了 Alpha.v；通过 Check 后提交任务结果，等待人工审核。只启动这一个任务，不用其它工作流，也不用仿真。",
   });
   const page = await until(
     async () => {
-      const state = await call({ action: "global" });
-      const failed = state.inbox.messages.find(
-        (m: any) => m.state === "failed",
-      );
+      const state = await call({ action: "messages" });
+      const failed = state.messages.find((m: any) => m.state === "failed");
       if (failed) throw new Error(JSON.stringify(failed.error));
       return call({ action: "tasks" });
     },
@@ -46,17 +43,21 @@ try {
   );
   console.log(
     "LIVE: Super/Sub reached actual human-review gate",
-    state.children.map((c: any) => ({ worker: c.worker_id, status: c.status })),
+    state.children.map((c: any) => ({ worker: c.sub_id, status: c.status })),
   );
-  const file = await call({ action: "file", taskId, path: "out/result.md" });
+  const file = await call({
+    action: "file",
+    taskId,
+    clientId: state.client_id,
+    path: "out/result.md",
+  });
   console.log("LIVE: artifact verified readable, bytes", file.content.length);
   const result = await call({
     action: "act",
     taskId,
+    clientId: state.client_id,
     body: {
       action: "review",
-      expected_client_id: state.client_id,
-      control_id: crypto.randomUUID(),
       stage_index: state.stage_index,
       expected_revision: state.control_revision,
       approved: true,

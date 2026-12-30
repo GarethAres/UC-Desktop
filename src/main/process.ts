@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { stat, realpath } from "node:fs/promises";
 import path from "node:path";
-import { GlobalClient, text } from "./client";
+import { GlobalClient, SessionMismatch, text } from "./client";
 import type { ProjectSettings } from "../shared/types";
 
 /** Keep the selected Python environment and explicitly selected CLI tools available to all children. */
@@ -97,26 +97,16 @@ export class BackendProcesses {
         await realpath(input.project),
       );
       const args = [
-        input.project,
-        "--agent-mode",
-        "multi",
-        "--headless",
+        "global",
+        "--root",
+        path.join(input.project, "workspace"),
+        "--ui",
+        "none",
+        "--cmd-api",
+        "--cmd-listen",
+        `127.0.0.1:${port}`,
+        "--no-web-terminal",
         "--log",
-        "--export-cmd-api",
-        `127.0.0.1:${port} ${password}`,
-        "--override",
-        "applications=[]",
-        "--override",
-        "multi.global.launch.loop=False",
-        "--override",
-        "multi.global.launch.exit_on_completion=False",
-        "--override",
-        "init_cmds=[]",
-        "--mcp-server",
-        "--mcp-server-host",
-        "127.0.0.1",
-        "--mcp-server-port",
-        "0",
       ];
       if (input.backend) args.push("--backend", input.backend);
       if (input.config) args.push("--config", input.config);
@@ -162,7 +152,9 @@ export class BackendProcesses {
       child.stdin!.on("error", (e) => {
         this.log += `\n启动输入失败：${e.message}\n`;
       });
-      child.stdin!.end(JSON.stringify({ source: input.source, args }) + "\n");
+      child.stdin!.end(
+        JSON.stringify({ source: input.source, args, password }) + "\n",
+      );
       const deadline = Date.now() + 120000;
       let last = "尚未就绪";
       while (Date.now() < deadline) {
@@ -172,11 +164,13 @@ export class BackendProcesses {
           );
         try {
           await client.connect();
-          if (!(await client.services()).mcp_server?.port)
-            throw new Error("MCP 服务尚未就绪");
           if (exit !== null) throw new Error("启动进程已经退出");
           return client;
         } catch (e) {
+          if (e instanceof SessionMismatch) {
+            child.kill("SIGTERM");
+            throw e;
+          }
           last = (e as Error).message;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
@@ -193,11 +187,8 @@ export class BackendProcesses {
   async stop(id: string): Promise<void> {
     const record = this.children.get(id);
     if (!record) return;
-    try {
-      await record.client.shutdown();
-    } catch {
-      record.child.kill("SIGTERM");
-    }
+    // RuntimeHost handles SIGTERM cooperatively. Master owns task execution.
+    record.child.kill("SIGTERM");
     const deadline = Date.now() + 10000;
     while (this.children.has(id) && Date.now() < deadline)
       await new Promise((resolve) => setTimeout(resolve, 100));

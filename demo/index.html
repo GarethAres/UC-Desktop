@@ -1,0 +1,2006 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:"
+    />
+    <title>UC Desktop · 验证工作台交互原型</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --ink: #202d30;
+        --dim: #69777b;
+        --line: #e2e8e7;
+        --bg: #f6f8f8;
+        --green: #087963;
+        --mint: #e1f4ed;
+        --amber: #ad6107;
+        --blue: #3c6cbb;
+        --red: #b44335;
+        --left: 247px;
+        --right: 316px;
+      }
+      body,
+      button,
+      textarea,
+      input,
+      select {
+        font:
+          14px/1.55 Inter,
+          "Segoe UI",
+          Arial,
+          "PingFang SC",
+          "Microsoft YaHei",
+          "Noto Sans CJK SC",
+          sans-serif;
+        color: var(--ink);
+      }
+      body,
+      h1,
+      h2,
+      h3,
+      h4,
+      p {
+        margin: 0;
+      }
+      body {
+        overflow: hidden;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button {
+        background: transparent;
+        border: 0;
+        border-radius: 7px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        padding: 7px 10px;
+        font-size: 13px;
+        transition: background 0.14s;
+      }
+      button:hover {
+        background: #eaf0ee;
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+      :focus-visible {
+        outline: 2px solid #52ad96;
+        outline-offset: 1px;
+      }
+      svg {
+        flex: none;
+        vertical-align: middle;
+      }
+      button svg {
+        color: inherit;
+      }
+      h2 {
+        font-size: 20px;
+        letter-spacing: -0.4px;
+      }
+      h3 {
+        font-size: 15px;
+      }
+      small,
+      .small {
+        font-size: 12px;
+      }
+      small,
+      .dim,
+      time {
+        color: var(--dim);
+      }
+      b,
+      strong {
+        font-weight: 600;
+      }
+      code,
+      pre,
+      .mono {
+        font:
+          12px/1.75 "SFMono-Regular",
+          Consolas,
+          "Liberation Mono",
+          monospace;
+      }
+      pre {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      code {
+        background: #f0f4f3;
+        padding: 2px 5px;
+        border-radius: 4px;
+        color: #30544e;
+      }
+      .row,
+      .between,
+      .btn,
+      .nav,
+      .tool,
+      .file,
+      .line,
+      .tab,
+      .item {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .between {
+        justify-content: space-between;
+      }
+      .stack {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      .wrap {
+        flex-wrap: wrap;
+      }
+      .scroll {
+        overflow: auto;
+        min-height: 0;
+        scrollbar-width: thin;
+        scrollbar-color: #d5dddc transparent;
+      }
+      .green,
+      .link {
+        color: var(--green);
+      }
+      .blue {
+        color: var(--blue);
+      }
+      .amber {
+        color: var(--amber);
+      }
+      .red {
+        color: var(--red);
+      }
+      .purple {
+        color: #8260af;
+      }
+      .btn {
+        border: 1px solid #dce3e2;
+        background: #fff;
+        box-shadow: 0 1px 2px #1232;
+        gap: 6px;
+        white-space: nowrap;
+        height: 32px;
+      }
+      .primary {
+        color: white;
+        background: var(--green);
+        border: none;
+        font-weight: 500;
+      }
+      .primary:hover {
+        background: #05634f;
+      }
+      .icon {
+        padding: 7px;
+        color: var(--dim);
+      }
+      .pill,
+      .tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 8px;
+        font-size: 12px;
+        border-radius: 6px;
+        white-space: nowrap;
+        line-height: 18px;
+      }
+      .tag {
+        background: #edf1f2;
+        color: #55636a;
+      }
+      .pill {
+        background: #e6f6ef;
+        color: var(--green);
+        border-radius: 20px;
+      }
+      .pill.amber,
+      .count {
+        background: #fff1dc;
+        color: var(--amber);
+      }
+      .pill.gray {
+        background: #edf1f2;
+        color: #67767b;
+      }
+      .pill.red {
+        background: #fdebe6;
+        color: var(--red);
+      }
+      .count {
+        border-radius: 6px;
+        padding: 0 7px;
+        font-size: 12px;
+        font-weight: bold;
+        line-height: 21px;
+      }
+      .dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: currentColor;
+        flex: none;
+      }
+      #app {
+        height: 100vh;
+        height: 100dvh;
+        display: grid;
+        grid-template-columns: var(--left) minmax(0, 1fr);
+      }
+      #app.no-left {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      aside {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        overflow: hidden;
+        background: #f5f8f7;
+        border-right: 1px solid var(--line);
+      }
+      .no-left aside,
+      .no-right .inspector,
+      .mobile,
+      .shade {
+        display: none;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 65px;
+        flex: none;
+        padding: 0 19px;
+        white-space: nowrap;
+      }
+      .brand b {
+        font-size: 18px;
+        letter-spacing: -0.7px;
+      }
+      .demo {
+        color: var(--green);
+        font-size: 11px;
+        border: 1px solid #c7e3da;
+        padding: 1px 6px;
+        border-radius: 5px;
+        font-weight: bold;
+        letter-spacing: 0.4px;
+      }
+      .project {
+        margin: 3px 14px 18px;
+        padding: 10px 11px;
+        height: auto;
+        text-align: left;
+        gap: 10px;
+      }
+      .tile,
+      .avatar,
+      .square {
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        border-radius: 9px;
+        width: 32px;
+        height: 32px;
+        background: #e3f3ed;
+        color: var(--green);
+      }
+      .project b {
+        font-size: 14px;
+      }
+      nav {
+        padding: 0 12px;
+      }
+      .nav {
+        width: 100%;
+        justify-content: flex-start;
+        min-height: 40px;
+        padding: 8px 12px;
+        gap: 11px;
+        font-size: 14px;
+        text-align: left;
+      }
+      .nav.on,
+      .nav.on:hover {
+        color: #076b57;
+        background: #dcefe8;
+        font-weight: 600;
+      }
+      .nav.on svg {
+        color: var(--green);
+      }
+      .nav .text {
+        flex: 1;
+      }
+      .section {
+        margin: 16px 17px 5px;
+        padding-top: 13px;
+        border-top: 1px solid var(--line);
+        color: var(--dim);
+        font-weight: 500;
+        font-size: 12px;
+      }
+      .tasks {
+        padding: 0 12px 12px;
+      }
+      .task {
+        padding: 10px 11px;
+        margin-top: 4px;
+        gap: 9px;
+      }
+      .task .grow {
+        line-height: 1.5;
+      }
+      .task small {
+        display: block;
+        font-size: 11.5px;
+        font-weight: 400;
+        margin-top: 2px;
+      }
+      .task .square {
+        width: 29px;
+        height: 29px;
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        color: #637473;
+      }
+      .tree {
+        margin: 3px 0 10px 25px;
+        padding: 2px 0 2px 12px;
+        border-left: 1px solid #d5dfdd;
+      }
+      .tree button {
+        font-size: 13px;
+        color: #556365;
+        padding: 5px 9px;
+        gap: 8px;
+        min-height: 32px;
+      }
+      .foot {
+        padding: 10px 12px 14px;
+        border-top: 1px solid var(--line);
+        color: #48595c;
+      }
+      .foot button {
+        font-size: 13px;
+        min-height: 35px;
+      }
+      main {
+        display: flex;
+        min-width: 0;
+        flex-direction: column;
+        min-height: 0;
+      }
+      header {
+        height: 65px;
+        flex: none;
+        border-bottom: 1px solid var(--line);
+        padding: 0 21px;
+        gap: 12px;
+      }
+      .crumb {
+        font-size: 16px;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .divider {
+        width: 1px;
+        height: 19px;
+        background: var(--line);
+        margin: 0 4px;
+      }
+      .work {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) var(--right);
+        flex: 1;
+        min-height: 0;
+      }
+      .work.no-right {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .middle {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        min-width: 0;
+      }
+      .tabs {
+        padding: 0 28px;
+        display: flex;
+        gap: 26px;
+        border-bottom: 1px solid var(--line);
+        flex: none;
+        overflow: auto;
+      }
+      .tab {
+        border-radius: 0;
+        padding: 0 1px;
+        height: 49px;
+        color: var(--dim);
+        font-size: 14px;
+        position: relative;
+        white-space: nowrap;
+        gap: 7px;
+      }
+      .tab.active {
+        color: var(--green);
+        font-weight: 600;
+      }
+      .tab:hover {
+        background: transparent;
+        color: var(--green);
+      }
+      .tab.active:after {
+        content: "";
+        position: absolute;
+        inset: auto 0 0;
+        height: 2.5px;
+        background: var(--green);
+        border-radius: 3px;
+      }
+      .content {
+        padding: 25px 30px;
+        max-width: 930px;
+        margin: auto;
+        width: 100%;
+      }
+      .chat {
+        display: flex;
+        flex-direction: column;
+        gap: 23px;
+        padding-top: 28px;
+      }
+      .chat p {
+        line-height: 1.85;
+        overflow-wrap: anywhere;
+      }
+      .chat .bubble {
+        background: #edf5f3;
+        max-width: 88%;
+        padding: 12px 17px;
+        border-radius: 14px 4px 14px 14px;
+        align-self: flex-end;
+        white-space: pre-wrap;
+      }
+      .avatar {
+        background: #0c846b;
+        color: white;
+        box-shadow: inset 0 1px 2px #fff5;
+      }
+      .avatar.sub {
+        background: #526fad;
+      }
+      .msg {
+        display: flex;
+        gap: 12px;
+      }
+      .msg .body {
+        min-width: 0;
+        flex: 1;
+        padding-top: 4px;
+      }
+      .msg .body > .row {
+        margin-bottom: 9px;
+      }
+      time {
+        font-size: 12px;
+        font-weight: 400;
+      }
+      .card {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: white;
+        overflow: hidden;
+        box-shadow: 0 2px 5px #102d2805;
+      }
+      .padded {
+        padding: 17px 19px;
+      }
+      .cardhead {
+        padding: 12px 16px;
+        background: #f7f9f9;
+        font-weight: 600;
+        font-size: 13px;
+        border-bottom: 1px solid var(--line);
+      }
+      .cardhead .link,
+      .compact {
+        padding: 2px 6px;
+        font-size: 12px;
+      }
+      .item,
+      .file,
+      .tool {
+        width: 100%;
+        justify-content: flex-start;
+        text-align: left;
+      }
+      .item {
+        padding: 13px 16px;
+        gap: 12px;
+        border-radius: 0;
+      }
+      .item + .item {
+        border-top: 1px solid #edf0f0;
+      }
+      .item .grow b {
+        font-size: 14px;
+      }
+      .item .grow small {
+        display: block;
+        margin-top: 3px;
+      }
+      .item > svg:last-child {
+        color: var(--dim);
+      }
+      .item .square {
+        background: #eef3fb;
+        color: #426691;
+      }
+      .item .square.green {
+        background: #e7f6ef;
+        color: var(--green);
+      }
+      .tool {
+        color: var(--dim);
+        padding: 5px 0;
+        gap: 7px;
+        flex-wrap: wrap;
+        font-size: 12px;
+      }
+      .tool:hover {
+        background: transparent;
+        color: var(--green);
+      }
+      .tools {
+        margin-top: 9px;
+      }
+      .tools .mono {
+        color: #48595e;
+      }
+      .output {
+        background: #f6f8f7;
+        padding: 12px;
+        border-radius: 8px;
+        font-size: 12px;
+        margin: 4px 0;
+        color: #354747;
+      }
+      .composer {
+        padding: 12px 28px 20px;
+        max-width: 930px;
+        width: 100%;
+        margin: 0 auto;
+        flex: none;
+      }
+      .inputbox {
+        border-radius: 14px;
+        border: 1px solid #cbd9d5;
+        box-shadow: 0 2px 9px #214a3a0c;
+        padding: 13px 13px 10px 16px;
+      }
+      .inputbox:focus-within {
+        border-color: var(--green);
+      }
+      textarea,
+      input,
+      select {
+        border: 1px solid #d5dfdc;
+        border-radius: 7px;
+        padding: 10px;
+        background: #fff;
+        min-width: 0;
+        max-width: 100%;
+      }
+      textarea {
+        width: 100%;
+        resize: vertical;
+        display: block;
+      }
+      .inputbox textarea {
+        border: 0;
+        outline: 0;
+        resize: none;
+        padding: 0 1px;
+        height: 46px;
+      }
+      .inputbox button.primary {
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        padding: 4px;
+      }
+      .chips {
+        gap: 7px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+      .chips button {
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        font-size: 12px;
+        padding: 5px 11px;
+        color: #425951;
+      }
+      .inspector {
+        border-left: 1px solid var(--line);
+        background: #fbfcfc;
+        padding: 0 21px;
+      }
+      .inspector section {
+        padding: 19px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .inspector section:last-child {
+        border: none;
+      }
+      .inspector h3 {
+        font-size: 14px;
+      }
+      .inspector .title {
+        margin-bottom: 13px;
+      }
+      .step {
+        display: flex;
+        align-items: center;
+        position: relative;
+        gap: 10px;
+        width: 100%;
+        justify-content: flex-start;
+        text-align: left;
+        padding: 9px 6px;
+        font-size: 13px;
+        color: #566569;
+      }
+      .step:not(:last-child):before {
+        content: "";
+        position: absolute;
+        left: 14px;
+        top: 50%;
+        height: 100%;
+        width: 1px;
+        background: #d7e0df;
+      }
+      .step.done:before {
+        background: #80c8af;
+      }
+      .mark {
+        width: 18px;
+        height: 18px;
+        display: grid;
+        place-items: center;
+        flex: none;
+        border-radius: 50%;
+        background: #fbfcfc;
+        position: relative;
+        border: 1px solid #cfdbd8;
+        color: #879390;
+        font-size: 11px;
+      }
+      .done .mark {
+        background: #239675;
+        border-color: #239675;
+        color: #fff;
+      }
+      .current {
+        background: var(--mint);
+        color: var(--green);
+        font-weight: 600;
+      }
+      .current .mark {
+        color: inherit;
+        background: white;
+        border: 2px solid currentColor;
+      }
+      .current.amber {
+        background: #fff2df;
+        color: var(--amber);
+      }
+      .meter {
+        display: flex;
+        gap: 4px;
+        margin: 9px 0 14px;
+      }
+      .meter i {
+        height: 5px;
+        border-radius: 5px;
+        background: #e4ebe8;
+        flex: 1;
+      }
+      .meter .done {
+        background: #22977a;
+      }
+      .meter .now {
+        background: #99d7c4;
+      }
+      .file {
+        padding: 7px 3px;
+        gap: 8px;
+      }
+      .file .grow {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 13px;
+      }
+      .metrics b {
+        display: block;
+        font-size: 17px;
+        font-weight: 500;
+      }
+      .dock {
+        border-top: 1px solid var(--line);
+        padding: 0 15px;
+        min-height: 39px;
+        flex: none;
+      }
+      .dock button {
+        height: 32px;
+        font-size: 12px;
+        color: #586768;
+      }
+      .dock .active {
+        background: var(--mint);
+        color: var(--green);
+      }
+      .terminal {
+        background: #1a282b;
+        color: #d7e8e3;
+        padding: 12px 22px;
+        max-height: 30vh;
+        flex: none;
+      }
+      .terminal input {
+        border: none;
+        background: transparent;
+        color: white;
+        outline: 0;
+        padding: 6px;
+      }
+      .note {
+        background: #f2f7f5;
+        padding: 13px 15px;
+        border-radius: 9px;
+        font-size: 13px;
+      }
+      .reject {
+        background: #fff3ed;
+        color: #a6432e;
+      }
+      .notice {
+        background: #fff7e9;
+        border: 1px solid #f8e4bd;
+        border-radius: 10px;
+        padding: 14px 16px;
+      }
+      .notice p {
+        font-size: 13px;
+        margin: 6px 0 12px;
+      }
+      .hero {
+        padding: 9px 0;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .hero .tile {
+        height: 51px;
+        width: 51px;
+        border-radius: 15px;
+      }
+      .bar {
+        height: 7px;
+        border-radius: 8px;
+        background: #e8edec;
+        overflow: hidden;
+      }
+      .bar div {
+        background: #289d80;
+        height: 100%;
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+      }
+      .stats > div {
+        padding: 13px 16px;
+        border-radius: 10px;
+        background: var(--bg);
+      }
+      .stats strong {
+        display: block;
+        font-size: 23px;
+      }
+      dialog {
+        border: 1px solid #e1e8e5;
+        border-radius: 16px;
+        box-shadow: 0 20px 80px #091f2430;
+        max-width: min(550px, 94vw);
+        width: 100%;
+        color: var(--ink);
+        padding: 0;
+        max-height: 90dvh;
+      }
+      dialog::backdrop {
+        background: #132b324f;
+        backdrop-filter: blur(2px);
+      }
+      dialog header {
+        height: 58px;
+      }
+      .modal {
+        padding: 21px 24px 24px;
+        gap: 16px;
+      }
+      .modal label {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 13px;
+      }
+      .modal .actions {
+        justify-content: flex-end;
+        margin-top: 6px;
+      }
+      .modal .actions button {
+        height: 36px;
+        padding: 0 15px;
+      }
+      .modal pre {
+        padding: 18px;
+        border-radius: 10px;
+        background: #17272a;
+        color: #e6f6f0;
+        max-height: 49vh;
+        overflow: auto;
+      }
+      #toast {
+        position: fixed;
+        bottom: 52px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #1e3836;
+        border-radius: 9px;
+        box-shadow: 0 5px 20px #1223;
+        padding: 11px 18px;
+        color: white;
+        display: none;
+        z-index: 20;
+        font-size: 13px;
+        max-width: 95vw;
+      }
+      @media (min-width: 1550px) {
+        :root {
+          --left: 270px;
+          --right: 350px;
+        }
+        .chat {
+          gap: 28px;
+        }
+        .content {
+          padding-top: 33px;
+        }
+      }
+      @media (max-width: 1210px) {
+        :root {
+          --left: 216px;
+          --right: 276px;
+        }
+        .inspector {
+          padding: 0 15px;
+        }
+        .content {
+          padding: 20px;
+        }
+        .composer {
+          padding: 9px 20px 14px;
+        }
+        .tabs {
+          gap: 18px;
+          padding: 0 20px;
+        }
+        .brand {
+          padding: 0 14px;
+        }
+        .nav {
+          padding-left: 7px;
+        }
+        .chat {
+          gap: 17px;
+        }
+      }
+      @media (max-width: 1000px) {
+        .work {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .inspector {
+          position: fixed;
+          right: 0;
+          top: 65px;
+          bottom: 0;
+          z-index: 4;
+          width: min(345px, 92vw);
+          box-shadow: -12px 6px 30px #152d321a;
+        }
+        .mobile {
+          display: inline-flex;
+        }
+        .shade.right-shade {
+          display: block;
+          position: fixed;
+          inset: 65px 0 0;
+          background: #14312c38;
+          z-index: 3;
+        }
+        .no-right .shade {
+          display: none;
+        }
+      }
+      @media (max-width: 750px) {
+        #app {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        aside {
+          position: fixed;
+          inset: 0 auto 0 0;
+          width: 254px;
+          z-index: 8;
+          box-shadow: 0 0 32px #17363222;
+        }
+        #app.no-left {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .shade.left-shade {
+          display: block;
+          position: fixed;
+          inset: 0;
+          background: #14312c38;
+          z-index: 6;
+        }
+        .no-left .left-shade,
+        .wide {
+          display: none;
+        }
+        header {
+          padding: 0 10px;
+          gap: 3px;
+          height: 55px;
+        }
+        .crumb {
+          font-size: 14px;
+        }
+        .tabs {
+          gap: 19px;
+          padding: 0 14px;
+        }
+        .tab {
+          height: 43px;
+          font-size: 13px;
+        }
+        .tab svg {
+          display: none;
+        }
+        .content {
+          padding: 16px;
+        }
+        .chat {
+          gap: 16px;
+        }
+        .composer {
+          padding: 8px 14px 12px;
+        }
+        .msg {
+          gap: 8px;
+        }
+        .avatar {
+          width: 26px;
+          height: 26px;
+        }
+        .item {
+          padding: 11px 10px;
+          gap: 7px;
+        }
+        .item .grow b {
+          font-size: 13px;
+        }
+        .item .square {
+          display: none;
+        }
+        .cardhead {
+          padding: 10px;
+        }
+        .dock {
+          padding: 0 6px;
+        }
+        .dock button {
+          padding: 5px;
+        }
+        .inputbox textarea {
+          height: 38px;
+        }
+        .inspector,
+        .shade.right-shade {
+          top: 55px;
+        }
+        .stats > div {
+          padding: 10px;
+        }
+        .pill {
+          font-size: 11px;
+          padding: 2px 6px;
+        }
+        .modal {
+          padding: 15px;
+        }
+        .msg .body {
+          padding-top: 1px;
+        }
+        .chips button {
+          padding: 4px 9px;
+        }
+        .hero h2 {
+          font-size: 17px;
+        }
+      }
+      @media (min-width: 751px) and (max-height: 855px) {
+        .chat {
+          gap: 15px;
+          padding: 16px 22px;
+        }
+        .chat .item {
+          padding: 8px 15px;
+        }
+        .chat .bubble {
+          padding: 8px 14px;
+        }
+        .chat .cardhead {
+          padding: 9px 15px;
+        }
+        .msg .body > .row {
+          margin-bottom: 4px;
+        }
+        .chat .tools {
+          margin-top: 3px;
+        }
+        .inspector section {
+          padding: 14px 0;
+        }
+        .composer {
+          padding: 8px 22px 14px;
+        }
+        .inputbox textarea {
+          height: 34px;
+        }
+        .inputbox {
+          padding: 10px 12px;
+        }
+        .inspector .step {
+          padding-top: 7px;
+          padding-bottom: 7px;
+        }
+      }
+      @media (min-width: 751px) and (max-height: 780px) {
+        .chips {
+          display: none;
+        }
+        .chat .item .grow small {
+          display: inline;
+          margin-left: 6px;
+        }
+        .chat .item {
+          padding: 9px 15px;
+        }
+      }
+      @media (max-width: 750px) {
+        .crumb .suffix {
+          display: none;
+        }
+        header .row {
+          gap: 5px;
+        }
+        .msg .body > .row {
+          margin-bottom: 5px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status"></div>
+    <script>
+      "use strict";
+
+      const paths = {
+        chip: "M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3",
+        spark:
+          "M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 2v6m-3-3h6",
+        inbox: "M3 14l4-10h10l4 10v6H3zM3 14h5l2 3h4l2-3h5",
+        grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+        plus: "M5 12h14M12 5v14",
+        right: "M9 6l6 6-6 6",
+        down: "M6 9l6 6 6-6",
+        up: "M6 15l6-6 6 6",
+        folder: "M3 19V5h7l3 3h8v11z",
+        file: "M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6m-6 4h5",
+        check: "M5 12l5 5L20 7",
+        ok: "M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9 M8 12l3 3 5-6",
+        run: "M19 7a9 9 0 1 1-7-4 M12 8v4l3 2",
+        time: "M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9 M12 7v5l3 2",
+        history: "M3 11a9 9 0 1 1 2.4 7M3 5v6h6 M12 7v5l3 2",
+        help: "M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9M9 9a3 3 0 1 1 4 3l-1 1v1m0 3h.01",
+        pause: "M8 5v14M16 5v14",
+        play: "M6 4l13 8-13 8z",
+        stop: "M5 5h14v14H5z",
+        leftBar: "M3 4h18v16H3z M9 4v16",
+        rightBar: "M3 4h18v16H3z M15 4v16",
+        chat: "M3 5q0-2 2-2h14q2 0 2 2v11q0 2-2 2H9l-6 4z M8 9h8m-8 4h5",
+        flow: "M3 3h6v6H3z M15 15h6v6h-6z M6 9v6q0 3 3 3h6 M16 3v6m-3-3h6",
+        chart: "M3 3v18h18 M8 16v-5m5 5V5m5 11V8",
+        terminal: "M4 6l6 6-6 6m9 0h7",
+        send: "M12 20V4m-7 7 7-7 7 7",
+        x: "M6 6l12 12M6 18 18 6",
+        layers: "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5M2 17l10 5 10-5",
+        alert: "M12 3L2 20h20z M12 9v4m0 3h.01",
+        git: "M5 9V3m0 18v-6m0 0a3 3 0 1 1 0-6 3 3 0 0 1 0 6m3-3h5q5 0 5-4M18 8a3 3 0 1 1 0-6 3 3 0 0 1 0 6",
+        box: "M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5M12 12v10",
+        edit: "M4 16l12-12 4 4-12 12H4z M14 6l4 4",
+        more: "M5 12h.3M12 12h.3M19 12h.3",
+        sliders: "M3 7h7m4 0h7M3 17h12m4 0h2M10 5h4v4h-4z M15 15h4v4h-4z",
+        arrow: "M4 12h16m-6-6 6 6-6 6",
+        branch: "M12 9v4m-7 3v-3h14v3M9 3h6v6H9z M2 16h6v5H2z M16 16h6v5h-6z",
+      };
+      const $ = (s) => document.querySelector(s);
+      const icon = (name, size = 17, cls = "") =>
+        `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${name === "more" ? 3.5 : 1.8}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+      const logo = `<svg width="30" height="32" viewBox="0 0 30 32" fill="none"><path d="M15 0 29 8v9l-6 3.5V11L15 6 7 11v10l8 5 14-8v6l-14 8L1 24V8z" fill="#0b8067"/><path d="m15 9 5.8 3.5v7L15 23l-5.8-3.5v-7z" fill="#62b99e"/><path d="m15 16 5.8-3.5v7L15 23z" fill="#176655"/></svg>`;
+      const esc = (s) =>
+        String(s)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+      const btn = (a, html, cls = "", title = "") =>
+        `<button data-act="${a}" class="${cls}" ${title ? `title="${title}" aria-label="${title}"` : ""}>${html}</button>`;
+      const ib = (a, i, title) => btn(a, icon(i, 18), "icon", title);
+      const part = (title, content, end = "") =>
+        `<section><div class="between title"><h3>${title}</h3>${end}</div>${content}</section>`;
+      const statuses = {
+        run: ["执行中", "run", "green"],
+        review: ["待审核", "alert", "amber"],
+        budget: ["预算不足", "alert", "amber"],
+        paused: ["已暂停", "pause", "gray"],
+        done: ["已验收", "ok", "green"],
+        stop: ["已结束", "stop", "gray"],
+        pass: ["已通过", "ok", "green"],
+        fail: ["未通过", "alert", "red"],
+      };
+      const badge = (s) =>
+        `<span class="pill ${statuses[s][2]}">${icon(statuses[s][1], 13)}${statuses[s][0]}</span>`;
+      const stages = [
+        "解析设计规格",
+        "制定测试计划",
+        "编写测试用例",
+        "运行仿真",
+        "分析覆盖率",
+        "生成验证报告",
+      ];
+      const goals = [
+        "识别端口、信号位宽和时序约束。",
+        "检查测试场景与设计规格的对应关系。",
+        "实现计划中的场景，检查边界值和异常输入。",
+        "运行测试，生成日志并保留失败现场。",
+        "分析未覆盖的分支和条件。",
+        "汇总测试结论，整理失败用例和可交付文件。",
+      ];
+      const subs = [
+        {
+          name: "基础运算",
+          desc: "验证普通加法与零输入",
+          summary: "16 个基础场景的用例已完成，静态检查通过。",
+          n: 16,
+        },
+        {
+          name: "进位与溢出",
+          desc: "检查进位输出和溢出边界",
+          summary:
+            "已写好 8 位无符号加法的边界用例，正在检查 0xff + 1 的进位输出。",
+          n: 12,
+        },
+        {
+          name: "随机输入",
+          desc: "生成可复现的随机向量",
+          summary: "正在为 20 组随机输入固定种子，并与参考模型对比。",
+          n: 20,
+        },
+      ];
+      const make = (name, state, stage, mode = "Super") => ({
+        name,
+        state,
+        stage,
+        mode,
+      });
+      let tasks, page, tab, sub, dock, drafts, messages, logs, openTool;
+      let left = innerWidth > 750,
+        right = innerWidth > 1000;
+      const current = () => tasks[page];
+      const waiting = (t) => ["review", "budget"].includes(t.state);
+      const pending = () => tasks.filter(waiting);
+      const active = () => tasks.filter((t) => t.state === "run");
+      const key = () => page + "/" + sub;
+      const isSub = () => sub >= 0;
+      const adder = () => page === 0;
+      const subsVisible = () => adder() && current().stage === 2;
+      const subState = (i) => (i === 0 ? "pass" : current().state);
+      const title = (t) => t.name + " 单元验证";
+      const role = () => (isSub() ? "Sub" : current()?.mode || "Global");
+      const sample = () =>
+        `<span class="row small dim">${icon("box", 14)} 模拟数据</span>`;
+      function reset() {
+        $("#toast").style.display = "none";
+        tasks = [
+          make("Adder", "run", 2),
+          make("FIFO", "review", 1),
+          make("SPI", "budget", 2),
+          make("UART", "done", 6, "Single"),
+        ];
+        page = 0;
+        tab = 0;
+        sub = -1;
+        dock = "";
+        drafts = {};
+        messages = {};
+        logs = {};
+        openTool = false;
+        render();
+      }
+      function sidebar() {
+        const nav = (a, i, name, extra = "") =>
+          btn(
+            "page:" + a,
+            icon(i, 18) + `<span class="grow">${name}</span>` + extra,
+            "nav" + (page === a ? " on" : ""),
+          );
+        return `<div class="shade left-shade" data-act="left"></div><aside>
+ <div class="brand">${logo}<b>UC Desktop</b>${btn("help", "DEMO", "demo", "原型说明")}</div>
+ ${btn("project", `<span class="tile">${icon("folder", 19)}</span><b class="grow">ChipLab</b>${icon("down", 15, "dim")}`, "btn project")}
+ <nav>${nav("global", "spark", "Global") + nav("inbox", "inbox", "待处理", pending().length ? `<span class="count">${pending().length}</span>` : "")}</nav>
+ <div class="section between"><span>工作流任务　${tasks.length}</span>${ib("new", "plus", "新建任务")}</div>
+ <div class="tasks grow scroll">${tasks
+   .map(
+     (t, i) => `
+ ${btn("page:" + i, `<span class="square">${icon(t.mode === "Single" ? "box" : "layers")}</span><span class="grow"><b>${t.name}</b><small>${t.mode} · ${statuses[t.state][0]}</small></span>${icon(statuses[t.state][1], 16, statuses[t.state][2])}`, "nav task" + (page === i && !isSub() ? " on" : ""))}
+ ${i === 0 && subsVisible() ? `<div class="tree">${subs.map((s, j) => btn("sub:" + j, icon(statuses[subState(j)][1], 14, "green") + s.name, "nav" + (sub === j ? " on" : ""))).join("")}</div>` : ""}`,
+   )
+   .join("")}</div>
+ <div class="foot">${btn("help", icon("help") + "原型导览", "nav") + btn("reset", icon("history") + "重置演示", "nav")}</div></aside>`;
+      }
+      function header() {
+        const t = current();
+        return `<header class="between"><div class="row grow">${ib("left", "leftBar", "切换导航栏")}
+ <span class="wide dim small">ChipLab　/</span>${isSub() ? btn("page:0", "Adder " + icon("right", 14), "link compact") : ""}
+ <span class="crumb">${t ? (isSub() ? subs[sub].name : t.name + '<span class="suffix"> 单元验证</span>') : page === "global" ? "Global" : "待处理事项"}</span>
+ ${t ? badge(isSub() ? subState(sub) : t.state) : ""}</div>
+ <div class="row">${t ? (isSub() ? btn("page:0", "返回 Super", "btn") : ["paused", "run", "stop"].includes(t.state) ? btn("toggle", t.state === "run" ? icon("pause", 14) + "暂停" : icon("play", 14) + (t.state === "stop" ? "续跑" : "继续"), "btn") + (t.state !== "stop" ? ib("stop", "more", "更多执行操作") : "") : waiting(t) ? btn("review:" + page, "处理", "btn primary") : "") : btn("new", icon("plus", 15) + "新建任务", "btn")}
+ <i class="divider wide"></i>${ib("right", "rightBar", "切换详情栏")}</div></header>`;
+      }
+      const files = (t) =>
+        t.state === "done"
+          ? ["verification_report.md", "simulation.log", "test_uart.py"]
+          : t.state === "review"
+            ? ["test_plan.md", "interfaces.json"]
+            : [
+                "test_" + t.name.toLowerCase() + ".py",
+                "test_plan.md",
+                "interfaces.json",
+              ];
+      function fileRows(t) {
+        return files(t)
+          .map((f, i) =>
+            btn(
+              "file:" + i,
+              icon(
+                "file",
+                16,
+                f.endsWith("py")
+                  ? "blue"
+                  : f.endsWith("md")
+                    ? "green"
+                    : "purple",
+              ) +
+                `<span class="grow mono">${f}</span><span class="small ${i === 1 ? "amber" : "green"}">${t.state === "done" ? icon("right", 14) : i === 1 ? "M" : "A"}</span>`,
+              "file",
+            ),
+          )
+          .join("");
+      }
+      const taskRow = (t, i = tasks.indexOf(t)) =>
+        btn(
+          "page:" + i,
+          `<span class="square green">${icon("chip")}</span><span class="grow"><b>${title(t)}</b><small>${t.mode} · ${stages[t.stage] || "已生成报告"}</small></span>${badge(t.state)}${icon("right", 15)}`,
+          "item",
+        );
+      function steps(t) {
+        return stages
+          .map((s, i) => {
+            const done = i < t.stage,
+              now = i === t.stage;
+            return btn(
+              "stage:" + i,
+              `<span class="mark">${done ? icon("check", 13) : now ? '<i class="dot"></i>' : i + 1}</span><span class="grow">${s}</span>${now ? `<small style="color:inherit">${statuses[t.state][0]}</small>` : done ? "<small>" + ["1m 42s", "3m 08s", "14m 22s", "7m 03s", "2m 15s", "1m 20s"][i] + "</small>" : ""}`,
+              "step " +
+                (done
+                  ? "done"
+                  : now
+                    ? "current" + (waiting(t) ? " amber" : "")
+                    : ""),
+            );
+          })
+          .join("");
+      }
+      function inspector() {
+        const t = current();
+        let content = "";
+        if (!t) {
+          content =
+            part(
+              "项目概览",
+              `<div class="metrics">${[
+                ["工作流任务", tasks.length],
+                ["执行中", active().length],
+                ["等待处理", pending().length],
+                ["已验收", tasks.filter((t) => t.state === "done").length],
+              ]
+                .map(([k, n]) => `<div><small>${k}</small><b>${n}</b></div>`)
+                .join("")}</div>`,
+            ) +
+            part(
+              "待处理事项",
+              pending()
+                .map((t) =>
+                  btn(
+                    "review:" + tasks.indexOf(t),
+                    icon("alert", 16, "amber") +
+                      `<span class="grow">${t.name} · ${statuses[t.state][0]}</span>` +
+                      icon("right", 14),
+                    "file",
+                  ),
+                )
+                .join("") || "<small>已全部处理</small>",
+            ) +
+            part(
+              "项目资源",
+              ["Adder", "FIFO", "UART", "SPI", "ALU"]
+                .map((name) =>
+                  btn(
+                    "new:" + name,
+                    icon("chip", 16) +
+                      `<span class="grow">${name}</span>` +
+                      icon("plus", 15),
+                    "file",
+                    "新建 " + name + " 任务",
+                  ),
+                )
+                .join(""),
+              "<small>5 个 DUT</small>",
+            );
+        } else {
+          content = isSub()
+            ? part(
+                "委派信息",
+                `<div class="stack"><b>${subs[sub].desc}</b><span>阶段 3 · 编写测试用例</span><small>尝试 1　·　${subs[sub].n} 个场景</small>${btn("page:0", "返回父任务 Adder " + icon("arrow", 14), "btn")}</div>`,
+              )
+            : part(
+                "工作流进度",
+                `<div class="between"><small>toffee-ut:ut</small><small>${t.mode}</small></div><div class="meter">${stages.map((_, i) => `<i class="${i < t.stage ? "done" : i === t.stage ? "now" : ""}"></i>`).join("")}</div><div>${steps(t)}</div>`,
+                `<span class="small green">${t.stage === 6 ? "已完成" : "阶段 " + (t.stage + 1) + " / 6"}</span>`,
+              );
+          content +=
+            part(
+              t.state === "done"
+                ? "验收产物"
+                : isSub()
+                  ? "工作区文件"
+                  : "文件变更",
+              fileRows(t),
+              btn("files", "查看全部 " + icon("right", 12), "link compact"),
+            ) +
+            part(
+              "运行统计",
+              `<div class="metrics">${[
+                [
+                  "执行时长",
+                  t.stage === 6
+                    ? "29m 50s"
+                    : isSub()
+                      ? "2m 16s"
+                      : t.stage === 1
+                        ? "3m 20s"
+                        : "12m 36s",
+                ],
+                ["工具调用", t.stage === 6 ? 84 : isSub() ? 7 : 32],
+                ["模型回合", isSub() ? 3 : 12],
+                ["上下文用量", isSub() ? "18%" : "32%"],
+              ]
+                .map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`)
+                .join("")}</div>`,
+            );
+        }
+        return `<div data-act="right" class="shade right-shade"></div><div class="inspector scroll">${content}</div>`;
+      }
+
+      function msg(body, who = role(), time = "10:24") {
+        return `<div class="msg"><div class="avatar ${who === "Sub" ? "sub" : ""}">${icon(who === "Super" ? "layers" : who === "Global" ? "spark" : "box", 19)}</div><div class="body"><div class="row"><b>${who}</b><time>${time}</time></div>${body}</div></div>`;
+      }
+      const user = (text) => `<div class="bubble">${esc(text)}</div>`;
+      const subCard = () =>
+        `<div class="card"><div class="between cardhead"><span class="row">${icon("branch", 16, "green")}子任务进度</span><small>1 / 3 已通过</small></div>${subs.map((s, i) => btn("sub:" + i, `<span class="square ${!i ? "green" : ""}">${icon("box", 17)}</span><span class="grow"><b>${s.name}</b> <small>${s.desc}</small></span>${badge(subState(i))}${icon("right", 14)}`, "item")).join("")}</div>`;
+      function tools(file) {
+        return `<div class="tools">${btn("tools", icon(openTool ? "down" : "right", 14) + icon("ok", 15, "green") + `<span>2 次工具调用</span> · <span class="mono">ReadFile</span> <span class="mono">WriteFile</span>`, "tool")}
+ ${openTool ? `<div class="output">读取　<code>test_plan.md</code>　已完成<br>写入　${btn("file:0", file + icon("right", 12), "link compact")}　已完成</div>` : ""}</div>`;
+      }
+      const issueText = (t) =>
+        t.state === "review"
+          ? "测试计划已生成，请确认是否包含满写、空读和同时读写三个边界场景。"
+          : "第 3 次尝试仍未覆盖连续片选场景。需要追加 Sub 尝试次数。";
+      function notice(t) {
+        return `<div class="notice"><b class="row amber">${icon("alert")}${statuses[t.state][0]}</b><p>${issueText(t)}</p>${btn("review:" + tasks.indexOf(t), t.state === "review" ? "审核测试计划" : "追加预算", "btn primary")}</div>`;
+      }
+      function chat(t) {
+        let html = "";
+        if (!t) {
+          html =
+            `<div class="hero"><div class="tile">${icon("spark", 28)}</div><div><h2>今天要验证什么？</h2><span class="dim">在 ChipLab 中启动工作流，或跟进已有任务。</span></div></div>` +
+            user("帮我看一下当前项目的验证进度。") +
+            msg(
+              `<p>当前有 ${tasks.length} 个任务，${active().length} 个正在执行，${pending().length} 个需要处理。UART 的验证报告已经生成，发现 2 个失败用例。</p><br><div class="card">${tasks.map((t, i) => taskRow(t, i)).join("")}</div>`,
+            );
+        } else if (isSub()) {
+          const s = subs[sub];
+          html =
+            `<div class="note"><b>来自 Super 的委派</b>　${s.desc}，共 ${s.n} 个场景。</div>` +
+            msg(
+              `<p>${s.summary}</p>${tools("test_adder.py")}<pre class="output">${["basic_cases = [(0, 0), (1, 0), (1, 1), ...]", "a, b = 0xff, 0x01\nassert dut.sum.value == 0x00\nassert dut.carry.value == 1", "rng = Random(42)\nvectors = [(rng.randrange(256), rng.randrange(256))\n           for _ in range(20)]"][sub]}</pre>`,
+            ) +
+            `<div class="note">${sub === 0 ? "本次尝试已通过，结果已交回 Super。" : "当前为第 1 次尝试。这里提交的指导将由父 Super 接收。"}</div>`;
+        } else if (adder()) {
+          html =
+            user("验证 Adder 的 8 位加法逻辑，重点检查进位和溢出边界。") +
+            msg(
+              `<p>已完成规格分析和规划，共 <b>48 个测试场景</b>。已拆成 3 个子任务，基础运算已通过检查。</p>${tools("test_adder.py")}<div style="height:14px"></div>${subCard()}`,
+              "Super",
+              "10:21",
+            ) +
+            msg(
+              `<p>${t.state === "paused" ? "工作流已暂停，可以补充指导后继续。" : t.state === "stop" ? "本次执行已结束，工作区和记录已保留。" : "正在检查 <code>0xff + 0x01</code> 的进位输出。全部用例就绪后，将进入仿真阶段。"}</p>`,
+            );
+        } else if (t.state === "done") {
+          html =
+            user("UART 的验证结果如何？") +
+            msg(
+              `<p>已完成 48 个用例的仿真，46 个通过，2 个失败。工作流的报告和日志已由 Master 验收，DUT 仍有问题需要定位。</p><br>${btn("tab:2", "查看验证结果 " + icon("arrow", 15), "btn primary")}`,
+            );
+        } else {
+          html =
+            user("请使用 ToffeeUT 验证 " + t.name + "。") +
+            msg(
+              `<p>${t.note || "当前阶段为「" + stages[t.stage] + "」。"}${waiting(t) ? "需要你处理下方事项。" : ""}</p>`,
+            ) +
+            (waiting(t) ? notice(t) : "");
+        }
+        return html + (messages[key()] || []).join("");
+      }
+      function composer(t) {
+        if (t && (t.state === "stop" || (isSub() && sub === 0)))
+          return `<div class="composer">${btn(isSub() ? "page:0" : "tab:3", isSub() ? "返回 Super" : "查看执行记录", "btn")}</div>`;
+        const to = !t ? "Global" : isSub() ? "父 Super" : t.mode;
+        const chips = !t
+          ? [
+              ["new", "启动验证"],
+              ["page:inbox", "处理待办"],
+              ["result", "查看 UART 结果"],
+            ]
+          : waiting(t)
+            ? []
+            : isSub()
+              ? [
+                  ["page:0", "返回 Super"],
+                  ["file:0", "查看用例"],
+                ]
+              : t.state === "done"
+                ? [
+                    ["tab:2", "查看失败用例"],
+                    ["file:0", "打开报告"],
+                  ]
+                : [
+                    ["tab:1", "查看阶段进度"],
+                    ["files", "浏览工作区"],
+                  ];
+        return `<div class="composer">${chips.length ? `<div class="row chips">${chips.map(([a, label]) => btn(a, label + icon("arrow", 12))).join("")}</div>` : ""}
+ <div class="inputbox"><textarea aria-label="输入消息" id="input" placeholder="${!t ? "向 Global 描述验证目标…" : isSub() ? "向父 Super 提交关于此子任务的指导…" : t.state === "done" ? "询问本次验证结果…" : "向 " + to + " 补充指导或提问…"}">${esc(drafts[key()] || "")}</textarea>
+ <div class="between"><span class="row small green">${icon("spark", 15)}${to}${isSub() ? " · 关于 " + subs[sub].name : ""}</span>
+ <div class="row"><small class="wide">Enter 发送　Shift + Enter 换行</small>${btn("send", icon("send", 19), "primary", "发送消息")}</div></div></div></div>`;
+      }
+      function workflow(t) {
+        return `<div class="between"><h2>工作流进度</h2><span class="tag">toffee-ut:ut</span></div>${waiting(t) ? notice(t) : ""}
+ ${stages.map((s, i) => `<div class="card">${btn("stage:" + i, `<span class="square ${i < t.stage ? "green" : ""}">${i < t.stage ? icon("check") : "0" + (i + 1)}</span><span class="grow"><b>${s}</b><small>${goals[i]}</small></span>${i === t.stage ? badge(t.state) : `<small>${i < t.stage ? "已完成" : "未开始"}</small>`}${icon("right", 14)}`, "item")}</div>${i === 2 && subsVisible() ? subCard() : ""}`).join("")}`;
+      }
+      const failures = [
+        ["test_parity_error", "校验位翻转后未报告 parity_error。"],
+        ["test_rx_overrun", "接收缓冲区满后未置位 overrun。"],
+      ];
+      function result(t) {
+        if (t.state !== "done")
+          return `<h2>验证结果</h2><div class="note">当前执行尚未验收，暂无最终验证结论。${isSub() ? "子任务的检查不能替代整体验收。" : ""}</div><div class="card padded stack"><h3>当前阶段 · ${stages[t.stage]}</h3><p>${goals[t.stage]}</p><div class="row">${btn("tab:1", "查看工作流", "btn")}${btn("result", "查看 UART 结果示例 " + icon("arrow", 15), "btn primary")}</div></div>`;
+        return `<div class="between"><h2>UART 验证结果</h2>${btn("file:0", "查看报告 " + icon("file", 15), "btn")}</div>
+ <div class="row wrap small">${badge("done")}<span>工作流执行完成 · 产物已验收</span></div>
+ <div class="note reject"><b>DUT 检查未通过</b>　接收路径中发现 2 个失败用例。</div>
+ <div class="stats">${[
+   ["仿真用例", "48", ""],
+   ["通过", "46", "green"],
+   ["失败", "2", "red"],
+ ]
+   .map(
+     ([k, v, c]) =>
+       `<div><small>${k}</small><strong class="${c}">${v}</strong></div>`,
+   )
+   .join("")}</div>
+ <div class="card padded stack"><h3>覆盖率</h3>${[
+   ["行覆盖率", 92.5],
+   ["分支覆盖率", 81.2],
+ ]
+   .map(
+     ([k, v]) =>
+       `<div><div class="between"><span>${k}</span><b>${v}%</b></div><div class="bar"><div style="width:${v}%"></div></div></div>`,
+   )
+   .join("")}</div>
+ <div class="card"><div class="cardhead">失败用例 · 2</div>${failures.map(([id, s], i) => btn("fail:" + i, icon("alert", 17, "red") + `<span class="grow"><b class="mono">${id}</b><small>${s}</small></span><span class="green">查看日志</span>${icon("right", 14)}`, "item")).join("")}</div>`;
+      }
+      function history(t) {
+        return `<h2>执行历史</h2><div class="card">${btn("tab:0", icon("time") + `<span class="grow"><b>${t.name} · 当前执行</b><small>${isSub() ? "尝试 1" : t.mode} · toffee-ut:ut</small></span>${badge(isSub() ? subState(sub) : t.state)}${icon("right")}`, "item")}
+ ${!isSub() && (adder() || t.state === "done") ? btn("archive", icon("history") + '<span class="grow"><b>上一次执行</b><small>昨天 16:08 · 环境检查失败</small></span>' + badge("fail") + icon("right"), "item") : ""}</div><p class="dim small">历史执行为只读快照。当前工作区的文件可能已经变化。</p>`;
+      }
+      function inbox() {
+        return `<div class="between"><h2>需要你处理 · ${pending().length}</h2>${sample()}</div>${
+          pending()
+            .map(
+              (t) =>
+                `<div class="card padded stack"><div class="between"><h3>${title(t)}</h3>${badge(t.state)}</div><small>${t.mode}　/　阶段 ${t.stage + 1}　/　${stages[t.stage]}</small><p>${issueText(t)}</p><div class="row">${btn("review:" + tasks.indexOf(t), t.state === "review" ? "审核测试计划" : "追加预算", "btn primary")}${btn("page:" + tasks.indexOf(t), "查看任务", "btn")}</div></div>`,
+            )
+            .join("") ||
+          `<div class="note">全部处理完毕。${btn("page:global", "返回 Global", "link")}</div>`
+        }`;
+      }
+      function bottom(t) {
+        const log = logs[key()] || [];
+        return `<div class="between dock"><div class="row">
+ ${(t ? ["Console", "日志", "文件"] : ["日志"]).map((x, i) => btn("dock:" + x, icon(x === "Console" ? "terminal" : x === "日志" ? "file" : "folder", 15) + x, dock === x ? "active" : "")).join("")}</div>
+ <span class="row small dim">${sample()}<span class="divider"></span>${ib("dock:" + (dock ? dock : "日志"), dock ? "down" : "up", dock ? "收起面板" : "展开面板")}</span></div>
+ ${
+   dock
+     ? `<div class="terminal scroll"><pre>${dock === "日志" ? `[10:21:03] INFO  ${role()} · ${t ? t.name : "ChipLab"}\n[10:24:15] INFO  ${t ? statuses[t.state][0] + " · " + (stages[t.stage] || "验收完成") : "项目中有 " + tasks.length + " 个任务"}` : log.join("\n") || "模拟 Console　输入 help 查看命令"}</pre>
+ ${dock === "Console" && t && !isSub() && ["run", "paused"].includes(t.state) ? '<label class="row mono">(UnityChip)<input class="grow mono" id="cmd" placeholder="help / status / task_status / clear" autocomplete="off"></label>' : dock === "Console" ? "<small>当前执行只读</small>" : ""}</div>`
+     : ""
+ }`;
+      }
+      function render(end = false) {
+        const t = current(),
+          chatting = page !== "inbox" && tab === 0;
+        const old = $("#scroll")?.scrollTop || 0,
+          nav = $(".tasks")?.scrollTop || 0;
+        $("#app").className = left ? "" : "no-left";
+        $("#app").innerHTML =
+          sidebar() +
+          `<main>${header()}<div class="work ${right ? "" : "no-right"}"><div class="middle">
+ ${
+   t
+     ? `<div class="tabs">${(isSub()
+         ? [
+             ["chat", "对话"],
+             ["flow", "委派详情"],
+             ["chart", "交付结果"],
+             ["history", "历史"],
+           ]
+         : [
+             ["chat", "对话"],
+             ["flow", "工作流"],
+             ["chart", "验证结果"],
+             ["history", "执行历史"],
+           ]
+       )
+         .map(([i, s], j) =>
+           btn(
+             "tab:" + j,
+             icon(i, 16) + s,
+             "tab" + (tab === j ? " active" : ""),
+           ),
+         )
+         .join("")}</div>`
+     : ""
+ }
+ <div class="scroll grow" id="scroll"><div class="content ${chatting ? "chat" : "stack"}">${chatting ? chat(t) : page === "inbox" ? inbox() : isSub() && tab < 3 ? subInfo() : tab === 1 ? workflow(t) : tab === 2 ? result(t) : history(t)}</div></div>
+ ${chatting ? composer(t) : ""}</div>${inspector()}</div>${bottom(t)}</main>`;
+        $(".tasks").scrollTop = nav;
+        $("#scroll").scrollTop = end ? $("#scroll").scrollHeight : old;
+      }
+      function subInfo() {
+        const s = subs[sub];
+        return `<h2>${s.name}</h2><div class="card padded stack"><div class="between"><b>${tab === 1 ? "Super 委派指令" : "尝试 1 · 交付状态"}</b>${badge(subState(sub))}</div><p>${tab === 1 ? s.desc + "，共 " + s.n + " 个场景。" : s.summary}</p>${btn("file:0", "查看 test_adder.py", "btn")}${btn("page:0", "返回 Super", "link")}</div>`;
+      }
+
+      const dialog = $("#dialog");
+      function modal(name, body, actions = "") {
+        dialog.innerHTML = `<header class="between"><h3>${name}</h3>${ib("close", "x", "关闭")}</header><div class="modal stack">${body}${actions ? `<div class="row actions wrap">${actions}</div>` : ""}</div>`;
+        if (!dialog.open) dialog.showModal();
+      }
+      let timer;
+      function toast(text) {
+        clearTimeout(timer);
+        $("#toast").textContent = text;
+        $("#toast").style.display = "block";
+        timer = setTimeout(() => ($("#toast").style.display = "none"), 2700);
+      }
+      function go(p, s = -1, n = 0) {
+        $("#toast").style.display = "none";
+        dialog.close();
+        page = p;
+        sub = s;
+        tab = n;
+        dock = "";
+        openTool = false;
+        if (innerWidth <= 750) left = false;
+        if (innerWidth <= 1000) right = false;
+        if ($("#scroll")) $("#scroll").scrollTop = 0;
+        render(tab === 0 && !!messages[key()]?.length);
+      }
+      function review(i) {
+        const t = tasks[i],
+          plan = t.state === "review";
+        modal(
+          t.name + " · " + (plan ? "审核测试计划" : "追加预算"),
+          `<p>${issueText(t)}</p>${plan ? `<div class="note stack"><b>test_plan.md　·　阶段 2</b><span>✓　FIFO 已满时写入，指针应保持不变</span><span>✓　FIFO 为空时读取，不应产生有效数据</span><span>✓　同时读写，核对数据顺序与占用计数</span></div><label>审核意见<textarea rows="2" id="reply" placeholder="选填，退回时可说明需要修改的内容"></textarea></label>` : `<div class="note">当前 Sub 已使用 3 / 3 次尝试。</div><label>追加次数<select id="grant"><option>1</option><option>2</option><option>3</option></select></label>`}<small>操作仅修改本次演示中的任务状态。</small>`,
+          (plan
+            ? btn("reject:" + i, "退回修改", "btn")
+            : btn("close", "取消", "btn")) +
+            btn(
+              "approve:" + i,
+              plan ? "审核通过并继续" : "确认追加并继续",
+              "btn primary",
+            ),
+        );
+      }
+      function newTask(dut = "ALU") {
+        modal(
+          "新建验证任务",
+          `<label>选择 DUT<select id="dut">${["ALU", "Adder", "FIFO", "SPI", "UART"].map((n) => `<option ${n === dut ? "selected" : ""}>${n}</option>`).join("")}</select></label><label>工作流<span class="note">ToffeeUT · 单元验证</span></label><label>执行模式<select id="mode"><option value="Super">Multi · Super 协调多个 Sub</option><option value="Single">Single · 单智能体执行</option></select></label><label>补充要求<textarea rows="2" id="request" placeholder="例如，重点验证边界条件"></textarea></label><small>演示仅创建本地任务卡片，不启动模型或仿真。</small>`,
+          btn("close", "取消", "btn") +
+            btn("create", "创建并打开", "btn primary"),
+        );
+      }
+      function file(i) {
+        const t = current(),
+          f = files(t)[i];
+        let text = f.endsWith(".py")
+          ? adder()
+            ? `# tests/test_adder.py\nasync def test_carry(dut):\n    dut.a.value = 0xff\n    dut.b.value = 0x01\n    await Timer(1, units="ns")\n    assert dut.sum.value == 0\n    assert dut.carry.value == 1`
+            : `# ${f}\nCASES = ["reset", "basic", "boundary"]`
+          : f === "test_plan.md"
+            ? "# " +
+              t.name +
+              " 测试计划\n\n" +
+              (adder()
+                ? subs
+                    .map((s) => "- " + s.desc + " · " + s.n + " 个场景")
+                    .join("\n")
+                : t.name === "FIFO"
+                  ? "- 满写\n- 空读\n- 同时读写"
+                  : "- 复位\n- 基础功能\n- 边界场景")
+            : f.endsWith(".json")
+              ? JSON.stringify(
+                  { dut: t.name, workflow: "toffee-ut:ut" },
+                  null,
+                  2,
+                )
+              : f.endsWith(".log")
+                ? failures.map(([k, v]) => "FAIL  " + k + "\n" + v).join("\n")
+                : "# UART 验证报告\n\n用例共 48 项，46 项通过，2 项失败。\n行覆盖率 92.5%，分支覆盖率 81.2%。\n\n## 异常\n" +
+                  failures.map((x) => "- " + x[1]).join("\n");
+        modal(
+          f,
+          `<small>${t.name} / ${t.state === "done" ? "已验收快照" : "当前工作区"} · 只读示例片段</small><pre>${esc(text)}</pre>`,
+          btn("files", "返回文件列表", "btn"),
+        );
+      }
+      function send() {
+        const input = $("#input"),
+          text = input.value.trim();
+        if (!text) return input.focus();
+        const k = key(),
+          t = current();
+        let response = t
+          ? isSub()
+            ? "已向父 Super 提交关于「" + subs[sub].name + "」的指导。"
+            : t.state === "done"
+              ? "本次 UART 共 2 项失败。" + btn("tab:2", "打开验证结果", "link")
+              : t.state === "paused"
+                ? "已记录指导。工作流仍处于暂停状态。"
+                : "已记录本次指导，可在工作流中查看当前阶段。" +
+                  btn("tab:1", "查看工作流", "link")
+          : "这是本地演示，可以选择 DUT 新建模拟任务。" +
+            btn("new", "新建验证任务", "link");
+        if (!t && /进度|状态|任务列表/.test(text))
+          response =
+            "当前有 " +
+            active().length +
+            " 个任务执行中，" +
+            pending().length +
+            " 个需要处理。" +
+            btn("page:inbox", "打开待处理", "link");
+        if (!t && /结果|报告/.test(text))
+          response =
+            "UART 产物已验收，2 个用例未通过。" +
+            btn("result", "查看报告", "link");
+        (messages[k] ??= []).push(
+          user(text) +
+            msg("<p>" + response + "</p>", isSub() ? "Super" : role(), "刚刚"),
+        );
+        drafts[k] = "";
+        render(true);
+        $("#input").focus();
+      }
+      function command(input) {
+        const t = current(),
+          c = input.trim(),
+          out = (logs[key()] ??= []);
+        if (c === "clear") logs[key()] = [];
+        else
+          out.push(
+            "> " + esc(c),
+            {
+              help: "help   status   task_status   clear",
+              status: t.name + " · " + statuses[t.state][0],
+              task_status:
+                "阶段 " + (t.stage + 1) + " / 6 · " + stages[t.stage],
+            }[c] || "演示仅支持 help、status、task_status、clear",
+          );
+        render();
+        $("#cmd")?.focus();
+      }
+      function handle(action) {
+        const [a, v] = action.split(":"),
+          i = Number(v),
+          t = current();
+        switch (a) {
+          case "close":
+            return dialog.close();
+          case "left":
+            left = !left;
+            break;
+          case "right":
+            right = !right;
+            break;
+          case "page":
+            return go(isNaN(i) ? v : i);
+          case "tab":
+            return go(page, sub, i);
+          case "sub":
+            return go(0, i);
+          case "result":
+            return go(3, -1, 2);
+          case "tools":
+            openTool = !openTool;
+            break;
+          case "send":
+            return send();
+          case "new":
+            return newTask(v);
+          case "create": {
+            const name = $("#dut").value,
+              mode = $("#mode").value,
+              request = $("#request").value.trim();
+            const task = make(name, "run", 0, mode);
+            task.note =
+              "已创建 " +
+              name +
+              " 的 " +
+              (mode === "Super" ? "Multi" : "Single") +
+              " 工作流，正在解析规格。" +
+              (request ? "补充要求为「" + esc(request) + "」。" : "");
+            tasks.push(task);
+            go(tasks.length - 1);
+            $(".tasks").scrollTop = $(".tasks").scrollHeight;
+            return toast("已创建模拟任务");
+          }
+          case "review":
+            return review(i);
+          case "reject":
+          case "approve": {
+            const task = tasks[i],
+              plan = task.state === "review",
+              reject = a === "reject";
+            const note = $("#reply")?.value.trim();
+            task.note =
+              (plan
+                ? reject
+                  ? "计划已退回，正在按意见修改。"
+                  : "测试计划审核通过，正在编写用例。"
+                : "已追加 " +
+                  $("#grant").value +
+                  " 次尝试，正在继续编写用例。") +
+              (note ? "审核意见为「" + esc(note) + "」。" : "");
+            task.state = "run";
+            if (!reject) task.stage = 2;
+            if (innerWidth <= 1000) right = false;
+            dialog.close();
+            toast(task.name + " · " + (reject ? "已退回修改" : "已继续执行"));
+            break;
+          }
+          case "toggle":
+            t.state = t.state === "run" ? "paused" : "run";
+            toast(t.name + " · " + statuses[t.state][0]);
+            break;
+          case "stop":
+            return modal(
+              "结束本次执行？",
+              "<p>结束 " +
+                t.name +
+                " 的本次模拟执行，保留工作区和记录。可再次点击续跑。</p>",
+              btn("close", "取消", "btn") + btn("end", "结束执行", "btn red"),
+            );
+          case "end":
+            t.state = "stop";
+            dialog.close();
+            break;
+          case "dock":
+            if (v !== "文件") {
+              dock = dock === v ? "" : v;
+              render();
+              $("#cmd")?.focus();
+              return;
+            }
+          case "files":
+            return modal(
+              t.state === "done" ? "已验收产物" : "工作区文件",
+              "<small>" +
+                t.name +
+                " / 只读示例</small><div>" +
+                fileRows(t) +
+                "</div>",
+            );
+          case "file":
+            return file(i);
+          case "stage":
+            return modal(
+              "阶段 " + (i + 1) + " · " + stages[i],
+              `<div class="row"><span class="tag">${t.name}</span>${i === t.stage ? badge(t.state) : i < t.stage ? "已完成" : "未开始"}</div><p>${goals[i]}</p>${i === 2 && subsVisible() ? subCard() : i === t.stage && waiting(t) ? notice(t) : ""}`,
+              btn("tab:1", "查看完整工作流", "btn"),
+            );
+          case "fail":
+            return modal(
+              failures[i][0],
+              `<p>${failures[i][1]}</p><pre>${i ? "[1280 ns] RX buffer full\nexpected overrun = 1\nobserved overrun = 0" : "[840 ns] Injected parity fault\nexpected parity_error = 1\nobserved parity_error = 0"}\nFAIL  ${failures[i][0]}</pre>`,
+              btn("file:1", "查看仿真日志", "btn"),
+            );
+          case "archive":
+            return modal(
+              "历史执行 · " + t.name,
+              "<small>昨天 16:08　·　只读快照</small><p>仿真环境检查失败，未生成验收产物。</p><pre>Simulator executable not found.\nExecution stopped before simulation.</pre>",
+            );
+          case "project":
+            return modal(
+              "ChipLab · 演示项目",
+              "<p>本次演示包含 5 个 DUT 和 ToffeeUT 单元验证工作流。选择 DUT 可新建模拟任务。</p>" +
+                ["ALU", "Adder", "FIFO", "SPI", "UART"]
+                  .map((n) =>
+                    btn("new:" + n, icon("chip") + n + icon("plus", 14), "btn"),
+                  )
+                  .join(""),
+            );
+          case "help":
+            return modal(
+              "原型导览",
+              "<p>选择一条体验路径。所有消息、文件和状态都在本页模拟，刷新即可还原。</p>" +
+                [
+                  ["page:global", "Global · 发起任务"],
+                  ["sub:1", "Adder · 查看进位与溢出子任务"],
+                  ["page:inbox", "待处理 · 审核计划与追加预算"],
+                  ["result", "UART · 定位两个失败用例"],
+                ]
+                  .map(([action, title]) =>
+                    btn(action, title + icon("arrow", 14), "btn"),
+                  )
+                  .join(""),
+            );
+          case "reset":
+            return modal(
+              "重置演示？",
+              "本页的模拟操作、消息和新建任务将清空。",
+              btn("close", "取消", "btn") +
+                btn("confirmReset", "重置演示", "btn primary"),
+            );
+          case "confirmReset":
+            dialog.close();
+            left = innerWidth > 750;
+            right = innerWidth > 1000;
+            reset();
+            $("#scroll").scrollTop = 0;
+            return;
+        }
+        render();
+      }
+      document.addEventListener("click", (e) => {
+        const target = e.target.closest("[data-act]");
+        if (target) handle(target.dataset.act);
+        else if (e.target === dialog && e.clientX !== 0) {
+          const b = dialog.getBoundingClientRect();
+          if (
+            e.clientX < b.left ||
+            e.clientX > b.right ||
+            e.clientY < b.top ||
+            e.clientY > b.bottom
+          )
+            dialog.close();
+        }
+      });
+      document.addEventListener("input", (e) => {
+        if (e.target.id === "input") drafts[key()] = e.target.value;
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.isComposing || dialog.open) return;
+        if (e.key === "Enter" && !e.shiftKey) {
+          if (e.target.id === "input") {
+            e.preventDefault();
+            send();
+          }
+          if (e.target.id === "cmd") command(e.target.value);
+        }
+        if (e.key === "Escape") {
+          if (innerWidth <= 750 && left) handle("left");
+          else if (innerWidth <= 1000 && right) handle("right");
+          else if (dock) handle("dock:" + dock);
+        }
+      });
+      for (const [query, side] of [
+        ["(min-width: 751px)", "left"],
+        ["(min-width: 1001px)", "right"],
+      ]) {
+        matchMedia(query).addEventListener("change", (e) => {
+          if (side === "left") left = e.matches;
+          else right = e.matches;
+          render();
+        });
+      }
+      reset();
+    </script>
+  </body>
+</html>

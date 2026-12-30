@@ -1,19 +1,21 @@
 /** Disposable project with a real Global/Master/Super/Sub stack and a scripted model only. */
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import path from "node:path";
 export async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "uc-desktop-global-"));
   const project = path.join(root, "project");
   await mkdir(project);
-  for (const dut of ["Alpha", "Beta"]) {
+  for (const dut of ["Alpha", "Beta", "Gamma"]) {
     await mkdir(path.join(project, dut));
     await writeFile(
       path.join(project, dut, dut + ".v"),
       `module ${dut}; endmodule\n`,
     );
   }
-  const source = path.resolve(process.env.UCAGENT_SOURCE || "../UCAgent");
+  const source = path.resolve(process.env.UCAGENT_SOURCE || "UCAgent");
   const fixturePath = path.resolve("tests/fixture");
   const config = path.join(root, "fixture.yaml");
   await writeFile(
@@ -31,55 +33,56 @@ export async function fixture() {
           },
         },
         plugin: { search_paths: [fixturePath] },
-        multi: {
-          global: {
-            launch: { no_embed_tools: true },
-            policy: {
-              allowed_workflows: ["desktop-fixture:verify"],
-              application_selectors: [fixturePath],
-              max_parallel_supers: 2,
-            },
-            launch_profiles: {
-              standard: {
-                super: {
-                  agent: { backend: { key_name: "desktop_fixture" } },
-                  launch: { no_embed_tools: true },
-                },
-                resources: [],
-              },
-            },
+        management: {
+          catalog: {
+            allowed_workflows: ["desktop-fixture:verify"],
+            application_selectors: [fixturePath],
           },
-          super: { launch: { no_embed_tools: true } },
-          sub: {
-            roles: {
-              worker: { agent: { backend: { key_name: "desktop_fixture" } } },
-            },
-          },
+          max_parallel_supers: 2,
         },
       },
       null,
       2,
     ),
   );
+  const python =
+    process.env.UCAGENT_PYTHON || path.join(source, ".venv/bin/python");
+  const marker = crypto.randomUUID();
+  await writeFile(path.join(root, ".fixture-id"), marker, {
+    flag: "wx",
+    mode: 0o600,
+  });
   return {
     root,
     project,
     settings: {
       project,
       source,
-      python:
-        process.env.UCAGENT_PYTHON || path.join(source, ".venv/bin/python"),
+      python,
       config,
       backend: "",
       toolPath: "",
     },
     env: {
       ...process.env,
+      HOME: root,
       PYTHONPATH: [fixturePath, process.env.PYTHONPATH]
         .filter(Boolean)
         .join(path.delimiter),
     },
-    clean: () => rm(root, { recursive: true, force: true }),
+    async clean() {
+      // Global can detach while the fixture's automatic Master still has pending tasks.
+      await promisify(execFile)(
+        python,
+        [path.resolve("tests/stop_fixture.py"), root, marker],
+        {
+          cwd: source,
+          env: { ...process.env, PYTHONPATH: source },
+          timeout: 60000,
+        },
+      );
+      await rm(root, { recursive: true, force: true });
+    },
   };
 }
 export async function until<T>(

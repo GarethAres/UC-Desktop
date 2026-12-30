@@ -7,10 +7,12 @@
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",
     "start": "electron .",
+    "preview": "tsx scripts/browser.ts",
     "dev": "pnpm build && electron .",
     "test": "tsx --test tests/*.test.ts",
     "package": "pnpm build && node scripts/package.mjs",
     "test:desktop": "tsx scripts/smoke.ts",
+    "test:browser": "tsx scripts/browser-smoke.ts",
     "test:integration": "tsx scripts/integration.ts",
     "setup:electron": "install-electron"
   },

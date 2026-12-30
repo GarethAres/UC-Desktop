@@ -5,3 +5,6 @@ release/
 .DS_Store
 __pycache__/
 *.pyc
+
+# Independent checkout of the desktop branch
+/UCAgent/

@@ -3,7 +3,7 @@ template: null
 write_dirs: [out]
 un_write_dirs: []
 skill:
-  use_skill: false
+  enabled: false
 vmanager:
   llm_suggestion:
     check_fail_refinement:

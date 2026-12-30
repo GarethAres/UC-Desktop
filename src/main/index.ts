@@ -75,7 +75,7 @@ async function start() {
   await app.whenReady();
   let root = app.getAppPath();
   for (let i = 0; i < 6; i++) {
-    const candidate = path.resolve(root, "../UCAgent");
+    const candidate = path.resolve(root, "UCAgent");
     try {
       await fs.access(path.join(candidate, "ucagent/__init__.py"));
       preferences.defaults.source = candidate;
@@ -131,7 +131,7 @@ async function start() {
     height: 960,
     minWidth: 900,
     minHeight: 640,
-    title: "UC-DeskTop",
+    title: "UCAgent",
     backgroundColor: "#f4f6f9",
     show: false,
     webPreferences: {
@@ -197,7 +197,7 @@ async function start() {
           cancelId: 0,
           message: "退出当前项目的 Global？",
           detail:
-            "将按 Global 的所有权规则安全收尾并保存。运行中的托管 Super/Sub 可能需要等待；取消可继续工作。",
+            "将按 Global 的所有权规则安全收尾并保存。Master 托管的任务可继续运行。",
         });
         if (answer.response !== 1) return;
         await processes.stopAll();
@@ -221,6 +221,6 @@ async function start() {
 }
 app.on("window-all-closed", () => app.quit());
 void start().catch((e) => {
-  dialog.showErrorBox("UC-DeskTop 启动失败", String(e));
+  dialog.showErrorBox("UCAgent 启动失败", String(e));
   app.exit(1);
 });
