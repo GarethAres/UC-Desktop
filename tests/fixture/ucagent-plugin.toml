@@ -1,0 +1,4 @@
+schema_version = 1
+name = "desktop-fixture"
+entry = "fixture_plugin:get_plugin"
+python_path = ["."]

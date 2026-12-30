@@ -1,0 +1,36 @@
+{
+  "name": "uc-desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Independent desktop workbench for UCAgent",
+  "main": "dist/main/index.cjs",
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "start": "electron .",
+    "dev": "pnpm build && electron .",
+    "test": "tsx --test tests/*.test.ts",
+    "package": "pnpm build && node scripts/package.mjs",
+    "test:desktop": "tsx scripts/smoke.ts",
+    "test:integration": "tsx scripts/integration.ts",
+    "setup:electron": "install-electron"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "electron": "45.7.0",
+    "esbuild": "^0.27.0",
+    "playwright": "^1.58.0",
+    "prettier": "3.10.2",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vite": "8.4.2"
+  },
+  "packageManager": "pnpm@11.25.0",
+  "type": "module"
+}

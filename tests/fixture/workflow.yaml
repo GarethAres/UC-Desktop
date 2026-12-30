@@ -1,0 +1,18 @@
+output: out
+template: null
+write_dirs: [out]
+un_write_dirs: []
+skill:
+  use_skill: false
+vmanager:
+  llm_suggestion:
+    check_fail_refinement:
+      enable: false
+    check_pass_refinement:
+      enable: false
+stage:
+  - name: inspect_evidence
+    desc: Write actual test evidence and request operator review.
+    task: [Write out/result.md, Check and submit evidence]
+    output_files: [out/result.md]
+    need_human_check: true
