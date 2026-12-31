@@ -31,11 +31,16 @@ function bridge(code: string): DesktopAPI {
 export function BrowserGate() {
   const [ready, setReady] = useState(false),
     [error, fail] = useState(""),
-    [code, setCode] = useState("");
+    [code, setCode] = useState(""),
+    [busy, setBusy] = useState(false);
   if (ready) return <App />;
   async function enter() {
+    const trimmed = code.trim();
+    if (busy || !trimmed) return;
+    setBusy(true);
+    fail("");
     try {
-      const api = bridge(code.trim());
+      const api = bridge(trimmed);
       const reply = await api.preferences();
       if (!reply.ok) throw new Error(reply.error);
       window.desktop = api;
@@ -43,6 +48,8 @@ export function BrowserGate() {
       setReady(true);
     } catch (e) {
       fail((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
   return (
@@ -57,10 +64,11 @@ export function BrowserGate() {
           type="password"
           aria-label="访问码"
           autoComplete="off"
+          disabled={busy}
           value={code}
           onChange={(e) => setCode(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void enter();
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) void enter();
           }}
         />
         {error && (
@@ -68,8 +76,12 @@ export function BrowserGate() {
             {error}
           </p>
         )}
-        <button className="primary" disabled={!code.trim()} onClick={enter}>
-          连接项目
+        <button
+          className="primary"
+          disabled={busy || !code.trim()}
+          onClick={enter}
+        >
+          {busy ? "正在连接…" : "连接项目"}
         </button>
       </section>
     </div>

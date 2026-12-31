@@ -104,6 +104,14 @@ export class GlobalClient {
     socket?: string,
   ): Promise<any> {
     // node:http never follows redirects with credentials and supports private SSH sockets.
+    let serialized: string | undefined;
+    if (body !== undefined) {
+      try {
+        serialized = JSON.stringify(body);
+      } catch {
+        throw new Error("请求数据无法序列化为 JSON");
+      }
+    }
     let response: IncomingMessage;
     try {
       response = await new Promise<IncomingMessage>((resolve, reject) => {
@@ -130,7 +138,7 @@ export class GlobalClient {
           resolve,
         );
         req.once("error", reject);
-        req.end(body === undefined ? undefined : JSON.stringify(body));
+        req.end(serialized);
       });
     } catch {
       throw new Error(
@@ -160,10 +168,17 @@ export class GlobalClient {
         );
       throw e;
     }
-    if (status < 200 || status >= 300)
+    if (status < 200 || status >= 300) {
+      const detail =
+        data && typeof data === "object"
+          ? ((data as { detail?: unknown; error?: unknown }).detail ??
+            (data as { detail?: unknown; error?: unknown }).error ??
+            data)
+          : data;
       throw new Error(
-        `HTTP ${status}: ${typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail ?? data.error ?? data)}`,
+        `HTTP ${status}: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`,
       );
+    }
     return data;
   }
   private controller = "";
@@ -262,6 +277,15 @@ export class GlobalClient {
         throw new Error("无效序号");
       return value;
     };
+    const bool = (value: unknown, name: string) => {
+      if (typeof value !== "boolean") throw new Error(`${name} 必须为布尔值`);
+      return value;
+    };
+    const record = (value: unknown, name: string): Record<string, unknown> => {
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error(`${name} 格式无效`);
+      return value as Record<string, unknown>;
+    };
     if (r.before) q.set("before", text(r.before, "游标", 240));
     if (r.action !== "changes" && r.after !== undefined && r.after !== "")
       q.set(
@@ -275,24 +299,52 @@ export class GlobalClient {
         if (r.query) q.set("query", text(r.query, "DUT", 128));
         return session("/catalog");
       case "related":
-        if (!r.requestIds?.length || r.requestIds.length > 20)
+        if (
+          !Array.isArray(r.requestIds) ||
+          !r.requestIds.length ||
+          r.requestIds.length > 20
+        )
           throw new Error("请选择一页消息");
         for (const key of r.requestIds) q.append("request_id", id(key));
         return session("/related");
       case "issues":
         return session("/issues");
-      case "start":
-        if (!r.workflow) throw new Error("缺少工作流参数");
+      case "start": {
+        const raw = record(r.workflow, "工作流参数");
+        const allowed = new Set([
+          "dut_name",
+          "source_workspace",
+          "workflow",
+          "agent_mode",
+          "instruction",
+          "launch_profile",
+          "independent",
+        ]);
+        for (const key of Object.keys(raw))
+          if (!allowed.has(key)) throw new Error("包含无效的工作流字段：" + key);
+        const mode = text(raw.agent_mode, "运行模式", 16);
+        if (mode !== "single" && mode !== "multi")
+          throw new Error("运行模式无效");
+        const workflow: import("../shared/types").LaunchRequest = {
+          dut_name: text(raw.dut_name, "DUT", 256),
+          source_workspace: text(raw.source_workspace, "源目录", 4096),
+          workflow: text(raw.workflow, "工作流", 256),
+          agent_mode: mode,
+          instruction: text(raw.instruction, "验证要求"),
+          launch_profile: text(raw.launch_profile, "启动配置", 256),
+          independent: bool(raw.independent, "independent"),
+        };
         return this.submissions.submit(
-          r.workflow,
+          workflow,
           id(r.submissionId),
           (submission_id) =>
             act({
               action: "start_workflow",
               submission_id,
-              request: r.workflow,
+              request: workflow,
             }),
         );
+      }
       case "submission":
         q.set("submission_id", id(r.submissionId));
         return session("/submission");
@@ -307,9 +359,11 @@ export class GlobalClient {
         if (r.filter) q.set("filter_by", text(r.filter, "筛选", 32));
         return session("/tasks");
       case "changes":
+        if (!Array.isArray(r.visible) || r.visible.length > 100)
+          throw new Error("可见任务列表无效");
         return session("/changes", {
           after: number(r.after),
-          visible: r.visible?.map(id),
+          visible: r.visible.map(id),
         });
       case "messages":
         return session("/messages");
@@ -377,9 +431,9 @@ export class GlobalClient {
       return session("/operation");
     }
     if (r.action === "act") {
-      const b = r.body;
+      const b = record(r.body, "操作参数");
+      const action = text(b.action, "操作类型", 64);
       if (
-        !b ||
         ![
           "guidance",
           "command",
@@ -390,12 +444,12 @@ export class GlobalClient {
           "recover",
           "review",
           "cancel_foreground",
-        ].includes(b.action)
+        ].includes(action)
       )
         throw new Error("无效操作");
       const target = { task_id, client_id };
       if (r.subId) {
-        if (b.action !== "guidance") throw new Error("请从父任务操作");
+        if (action !== "guidance") throw new Error("请从父任务操作");
         return act({
           ...target,
           action: "guide",
@@ -404,19 +458,73 @@ export class GlobalClient {
           message: text(b.message, "指导"),
         });
       }
-      if (b.action === "recover") {
-        return act({
-          ...target,
-          action: "recover",
-          recovery: {
-            ...b.recovery,
-            client_id,
-            session_id: this.info.id,
+      switch (action) {
+        case "pause":
+        case "continue":
+        case "stop":
+        case "resume":
+        case "cancel_foreground":
+          return act({ ...target, action });
+        case "guidance":
+          return act({
+            ...target,
+            action: "guidance",
+            message: text(b.message, "指导"),
+          });
+        case "command":
+          return act({
+            ...target,
+            action: "command",
+            command: text(b.command, "命令"),
+            ...(b.confirmed !== undefined
+              ? { confirmed: bool(b.confirmed, "confirmed") }
+              : {}),
+          });
+        case "review":
+          return act({
+            ...target,
+            action: "review",
+            stage_index: number(b.stage_index),
             expected_revision: number(b.expected_revision),
-          },
-        });
+            approved: bool(b.approved, "approved"),
+            message: text(b.message, "审核意见"),
+            ...(b.issue_id !== undefined && b.issue_id !== ""
+              ? { issue_id: text(b.issue_id, "问题标识", 240) }
+              : {}),
+          });
+        case "recover": {
+          const rec = record(b.recovery, "恢复参数");
+          const allowedRecovery = new Set([
+            "issue_id",
+            "action",
+            "message",
+            "grant",
+          ]);
+          for (const key of Object.keys(rec))
+            if (!allowedRecovery.has(key))
+              throw new Error("包含无效的恢复字段：" + key);
+          let grant: Record<string, number> | undefined;
+          if (rec.grant !== undefined) {
+            const rawGrant = record(rec.grant, "预算增量");
+            grant = {};
+            for (const [k, v] of Object.entries(rawGrant))
+              grant[text(k, "预算项", 64)] = number(v);
+          }
+          return act({
+            ...target,
+            action: "recover",
+            recovery: {
+              issue_id: text(rec.issue_id, "问题标识", 240),
+              action: text(rec.action, "恢复动作", 64),
+              message: text(rec.message, "恢复说明"),
+              ...(grant ? { grant } : {}),
+              client_id,
+              session_id: this.info.id,
+              expected_revision: number(b.expected_revision),
+            },
+          });
+        }
       }
-      return act({ ...b, ...target });
     }
     throw new Error("不支持的桌面操作");
   }

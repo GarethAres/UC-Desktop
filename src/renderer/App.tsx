@@ -32,6 +32,7 @@ import type {
 import { appendPage, type Transcript } from "./events";
 import { featureLabels } from "../shared/features";
 import { refreshTasks } from "./taskTree";
+import { startPoller } from "./poller";
 import {
   empty,
   label,
@@ -78,7 +79,7 @@ export function App() {
       !window.confirm("从工作台移除此记录？项目文件和服务不受影响。")
     )
       return;
-    setLaunching(true);
+    setSavingEntry(true);
     try {
       const p = await unwrap(window.desktop.manage({ item, remove }));
       setSaved(p.saved ?? []);
@@ -94,11 +95,12 @@ export function App() {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setLaunching(false);
+      setSavingEntry(false);
     }
   }
   const [setup, setSetup] = useState(false),
     [launching, setLaunching] = useState(false),
+    [savingEntry, setSavingEntry] = useState(false),
     [closing, setClosing] = useState(false),
     [launchLog, setLaunchLog] = useState("");
   const [error, setError] = useState(""),
@@ -195,7 +197,19 @@ export function App() {
           setEndpoint(p.active.attached ?? null);
           setConnection(p.active);
           const selection = sessionStorage.getItem("selection:" + p.active.id);
-          if (selection) setSelected(JSON.parse(selection));
+          if (selection) {
+            try {
+              const parsed = JSON.parse(selection);
+              if (
+                parsed &&
+                typeof parsed === "object" &&
+                !Array.isArray(parsed)
+              )
+                setSelected(parsed);
+            } catch {
+              sessionStorage.removeItem("selection:" + p.active.id);
+            }
+          }
           return;
         }
         if (preview && p.project) {
@@ -255,49 +269,45 @@ export function App() {
     conversation = false,
   ) {
     let stale = false,
-      timer: ReturnType<typeof setTimeout>,
       failures = 0;
     function report(message: string) {
       setSyncErrors((prev) =>
         prev[key] === message ? prev : { ...prev, [key]: message },
       );
     }
-    async function tick() {
-      try {
-        const value = await read();
-        if (stale) return;
-        apply(value);
-        failures = 0;
-        report("");
-      } catch (e) {
-        if (!stale) {
-          failures++;
-          if (key === "连接") setGlobalOnline(false);
-          report((e as Error).message);
+    const poller = startPoller(
+      async () => {
+        try {
+          const value = await read();
+          if (stale) return;
+          apply(value);
+          failures = 0;
+          report("");
+        } catch (e) {
+          if (!stale) {
+            failures++;
+            if (key === "连接") setGlobalOnline(false);
+            report((e as Error).message);
+          }
         }
-      } finally {
-        if (!stale)
-          timer = setTimeout(
-            tick,
-            Math.min(
-              30000,
-              period *
-                Math.max(
-                  document.hidden
-                    ? 4
-                    : conversation && background.current
-                      ? 3
-                      : 1,
-                  2 ** Math.min(failures, 3),
-                ),
+      },
+      () =>
+        Math.min(
+          30000,
+          period *
+            Math.max(
+              document.hidden
+                ? 4
+                : conversation && background.current
+                  ? 3
+                  : 1,
+              2 ** Math.min(failures, 3),
             ),
-          );
-      }
-    }
-    void tick();
+        ),
+    );
     return () => {
       stale = true;
-      clearTimeout(timer);
+      poller.stop();
     };
   }
   useEffect(() => {
@@ -355,10 +365,14 @@ export function App() {
     ];
     return () => stop.forEach((f) => f());
   }, [connection]);
+  const lastTasksConnection = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!connection) return;
     let previous: TaskPage | undefined;
-    setTasks(null);
+    if (lastTasksConnection.current !== connection.id) {
+      lastTasksConnection.current = connection.id;
+      setTasks(null);
+    }
     const selection = { after: pageAfter, before: pageBefore, query, filter };
     const delta = has("task_changes") && !query && !filter;
     return watch(
@@ -393,9 +407,10 @@ export function App() {
     setSelected(target);
     setInboxOpen(false);
     panels.collapse();
-    if (!target.taskId)
+    if (!target.taskId && !follow.current)
       setTimeout(() => {
-        if (viewport.current) viewport.current.scrollTop = globalScroll.current;
+        if (viewport.current && !follow.current)
+          viewport.current.scrollTop = globalScroll.current;
       }, 0);
   }
   async function sendGlobal() {
@@ -412,6 +427,7 @@ export function App() {
         submissionId: item.id,
       });
       if (active.current !== connection.id) return;
+      olderEpoch.current++;
       setOlderPage(undefined);
       setLatest((old) =>
         old && !old.messages.some((m) => m.id === accepted.id)
@@ -485,18 +501,31 @@ export function App() {
       setError((e as Error).message);
     }
   }
+  const olderEpoch = useRef(0);
+  const loadingOlder = useRef(false);
   async function older() {
+    if (loadingOlder.current) return;
+    loadingOlder.current = true;
+    const epoch = ++olderEpoch.current;
     try {
       const p = await request<Inbox>({
         action: "messages",
         before: history?.first,
       });
-      if (!connection || active.current !== connection.id) return;
+      if (
+        !connection ||
+        active.current !== connection.id ||
+        epoch !== olderEpoch.current
+      )
+        return;
       setOlderPage(p);
     } catch (e) {
-      if (connection?.id !== active.current) return;
+      if (connection?.id !== active.current || epoch !== olderEpoch.current)
+        return;
       setOlderPage(undefined);
       setError((e as Error).message);
+    } finally {
+      loadingOlder.current = false;
     }
   }
   const [relatedTasks, setRelatedTasks] = useState<AgentSnapshot[]>([]);
@@ -504,9 +533,11 @@ export function App() {
     [...new Set(turns?.map((m) => m.request_id).filter(Boolean))].slice(-20),
   );
   useEffect(() => {
-    setRelatedTasks([]);
     setSyncErrors((old) => (old.关联任务 ? { ...old, 关联任务: "" } : old));
-    if (!connection || !has("related_tasks") || messageKeys === "[]") return;
+    if (!connection || !has("related_tasks") || messageKeys === "[]") {
+      setRelatedTasks([]);
+      return;
+    }
     return watch(
       "关联任务",
       () =>
@@ -520,18 +551,18 @@ export function App() {
     );
   }, [connection, messageKeys]);
   const selectedKey =
-    streamKey(selected) + (selected.historical ? ":history" : "");
+    (connection?.id ?? "") +
+    ":" +
+    streamKey(selected) +
+    (selected.historical ? ":history" : "");
 
   const panels = usePanels();
   const [inboxOpen, setInboxOpen] = useState(false),
-    [creating, setCreating] = useState<number | null>(null);
-  const { catalog, issues, problem, issueError, refresh } = useProject(
-    connection,
-    request,
-    inboxOpen,
-    counts?.waiting_human,
-    dutSearch,
-  );
+    [creating, setCreating] = useState<
+      number | import("../shared/types").Catalog["duts"][number] | null
+    >(null);
+  const { catalog, searchCatalog, issues, problem, issueError, refresh } =
+    useProject(connection, request, inboxOpen, counts?.waiting_human, dutSearch);
   const basename = connection?.project.split("/").filter(Boolean).at(-1);
   const project = connection?.attached
     ? connection.attached.target + " · " + (basename || "/")
@@ -547,9 +578,11 @@ export function App() {
       void launch(item);
     }
   }
-  const create = (index = 0) => {
+  const create = (
+    initial: number | import("../shared/types").Catalog["duts"][number] = 0,
+  ) => {
     panels.collapse();
-    setCreating(index);
+    setCreating(initial);
   };
   const showInbox = () => {
     navigate({});
@@ -665,22 +698,24 @@ export function App() {
           />
         )}
         {problem && <p className="red">{problem}</p>}
-        {catalog?.duts.map((d, i) => (
+        {searchCatalog?.duts.map((d, i) => (
           <button
             className="file"
-            key={i}
+            key={d.dut_name + ":" + d.source_workspace + ":" + i}
             title={d.source_workspace}
-            onClick={() => create(i)}
+            onClick={() => create(d)}
           >
             <Icon name="chip" />
             <span className="grow">{d.dut_name}</span>
             <Icon name="plus" size={15} />
           </button>
         ))}
-        {catalog?.truncated && (
+        {searchCatalog?.truncated && (
           <small>扫描结果已截断，请细化搜索或通过 Global 指定路径。</small>
         )}
-        {catalog && !catalog.duts.length && <small>未发现 DUT</small>}
+        {searchCatalog && !searchCatalog.duts.length && (
+          <small>未发现 DUT</small>
+        )}
       </Section>
       <Section title="工作流">
         {catalog?.workflows.map((w) => (
@@ -1015,7 +1050,10 @@ export function App() {
                         {olderPage && (
                           <button
                             className="history-note"
-                            onClick={() => setOlderPage(undefined)}
+                            onClick={() => {
+                              olderEpoch.current++;
+                              setOlderPage(undefined);
+                            }}
                           >
                             返回最新消息
                           </button>
@@ -1254,7 +1292,7 @@ export function App() {
                             : item.target + " · " + item.workspace}
                         </button>
                         <button
-                          disabled={launching}
+                          disabled={launching || savingEntry}
                           onClick={() => void manageEntry(item, true)}
                         >
                           移除
@@ -1503,10 +1541,10 @@ export function App() {
             <footer>
               {!connection && !preview && !endpoint && (
                 <button
-                  disabled={launching || !ready}
+                  disabled={launching || savingEntry || !ready}
                   onClick={() => void manageEntry(settings)}
                 >
-                  保存项目配置
+                  {savingEntry ? "正在保存…" : "保存项目配置"}
                 </button>
               )}
               {connection ? (

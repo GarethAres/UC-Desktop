@@ -9,6 +9,7 @@ import type {
 } from "../shared/types";
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import { label, unwrap, ErrorBanner } from "./conversation";
+import { startPoller } from "./poller";
 export type Query = <T>(r: Omit<Request, "connectionId">) => Promise<T>;
 export type Navigate = (p: PageTarget) => void;
 export function Icon({
@@ -68,15 +69,13 @@ export function usePanels() {
   useEffect(() => {
     const l = matchMedia("(min-width:751px)"),
       r = matchMedia("(min-width:1001px)");
-    const change = () => {
-      setLeft(l.matches);
-      setRight(r.matches);
-    };
-    l.addEventListener("change", change);
-    r.addEventListener("change", change);
+    const onLeft = () => setLeft(l.matches);
+    const onRight = () => setRight(r.matches);
+    l.addEventListener("change", onLeft);
+    r.addEventListener("change", onRight);
     return () => {
-      l.removeEventListener("change", change);
-      r.removeEventListener("change", change);
+      l.removeEventListener("change", onLeft);
+      r.removeEventListener("change", onRight);
     };
   }, []);
   return {
@@ -194,12 +193,18 @@ export function useProject(
   search = "",
 ) {
   const [catalog, setCatalog] = useState<Catalog>(),
+    [filteredCatalog, setFilteredCatalog] = useState<Catalog>(),
     [issues, setIssues] = useState<AgentSnapshot[]>([]);
   const [problem, setProblem] = useState(""),
     [issueError, setIssueError] = useState(""),
     [revision, update] = useState(0);
+  const lastConnection = useRef<string | undefined>(undefined);
   useEffect(() => {
-    setCatalog(undefined);
+    if (lastConnection.current !== connection?.id) {
+      lastConnection.current = connection?.id;
+      setCatalog(undefined);
+      setFilteredCatalog(undefined);
+    }
     setProblem("");
     if (!connection) return;
     if (!connection.capabilities.includes("workbench")) {
@@ -207,16 +212,38 @@ export function useProject(
       return;
     }
     let stale = false;
+    void request<Catalog>({ action: "catalog", query: "" })
+      .then((c) => {
+        if (!stale) setCatalog(c);
+      })
+      .catch((e) => {
+        if (!stale) setProblem(e.message);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [connection, revision]);
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!connection || !connection.capabilities.includes("workbench")) return;
+    if (!trimmed) {
+      setFilteredCatalog(undefined);
+      return;
+    }
+    let stale = false;
     const timer = setTimeout(
       () =>
-        void request<Catalog>({ action: "catalog", query: search.trim() })
+        void request<Catalog>({ action: "catalog", query: trimmed })
           .then((c) => {
-            if (!stale) setCatalog(c);
+            if (!stale) {
+              setFilteredCatalog(c);
+              setProblem("");
+            }
           })
           .catch((e) => {
             if (!stale) setProblem(e.message);
           }),
-      search ? 250 : 0,
+      250,
     );
     return () => {
       stale = true;
@@ -234,34 +261,38 @@ export function useProject(
       setIssueError("");
       return;
     }
-    let stale = false,
-      timer: ReturnType<typeof setTimeout>;
-    async function query() {
-      try {
-        const rows: AgentSnapshot[] = [];
-        let after = "";
-        do {
-          const p = await request<TaskPage>({ action: "issues", after });
-          if (stale) return;
-          rows.push(...p.agents);
-          after = p.has_more ? p.cursor : "";
-        } while (after);
-        setIssues(rows);
-        setIssueError("");
-      } catch (e) {
-        if (!stale) setIssueError((e as Error).message);
-      } finally {
-        if (!stale) timer = setTimeout(query, showIssues ? 2500 : 6500);
-      }
-    }
-    void query();
+    let stale = false;
+    const poller = startPoller(
+      async () => {
+        try {
+          const rows: AgentSnapshot[] = [];
+          let after = "";
+          let pages = 0;
+          do {
+            const p = await request<TaskPage>({ action: "issues", after });
+            if (stale) return;
+            rows.push(...p.agents);
+            after = p.has_more ? p.cursor : "";
+            pages++;
+          } while (after && pages < 20);
+          if (!stale) {
+            setIssues(rows);
+            setIssueError("");
+          }
+        } catch (e) {
+          if (!stale) setIssueError((e as Error).message);
+        }
+      },
+      () => (showIssues ? 2500 : 6500),
+    );
     return () => {
       stale = true;
-      clearTimeout(timer);
+      poller.stop();
     };
   }, [connection, waiting, showIssues, revision]);
   return {
     catalog,
+    searchCatalog: search.trim() ? (filteredCatalog ?? catalog) : catalog,
     issues,
     problem,
     issueError,
@@ -281,9 +312,29 @@ export function NewTask({
   request: Query;
   navigate: Navigate;
   close: () => void;
-  initial: number;
+  initial: number | Catalog["duts"][number];
 }) {
-  const [dut, select] = useState(initial),
+  const dutList = (() => {
+    if (typeof initial === "number") return catalog.duts;
+    const exists = catalog.duts.some(
+      (d) =>
+        d.dut_name === initial.dut_name &&
+        d.source_workspace === initial.source_workspace,
+    );
+    return exists ? catalog.duts : [initial, ...catalog.duts];
+  })();
+  const initialIndex =
+    typeof initial === "number"
+      ? initial
+      : Math.max(
+          0,
+          dutList.findIndex(
+            (d) =>
+              d.dut_name === initial.dut_name &&
+              d.source_workspace === initial.source_workspace,
+          ),
+        );
+  const [dut, select] = useState(initialIndex),
     [workflow, setWorkflow] = useState(
       catalog.workflows.find(
         (x) => !x.unavailable && !Object.keys(x.inputs).length,
@@ -349,7 +400,7 @@ export function NewTask({
       setBusy(false);
     }
   }
-  const selected = catalog.duts[dut],
+  const selected = dutList[dut],
     spec = catalog.workflows.find((x) => x.workflow === workflow);
   async function submit() {
     const requestData: LaunchRequest = {
@@ -436,7 +487,7 @@ export function NewTask({
           <label>
             选择 DUT
             <select value={dut} onChange={(e) => select(+e.target.value)}>
-              {catalog.duts.map((d, i) => (
+              {dutList.map((d, i) => (
                 <option key={i} value={i}>
                   {d.dut_name} · {d.source_workspace}
                 </option>

@@ -4,7 +4,7 @@ type Query = (
 ) => Promise<TaskPage | Changes>;
 export async function refreshTasks(
   request: Query,
-  selection: { after: string; before: string },
+  selection: { after: string; before: string; query?: string; filter?: string },
   previous?: TaskPage,
 ) {
   const reload = () =>

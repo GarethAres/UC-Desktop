@@ -3,14 +3,17 @@ import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { BackendProcesses } from "./process";
 import type { GlobalClient } from "./client";
 import type { ProjectSettings } from "../shared/types";
 
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
 export async function browserServer(settings: ProjectSettings, port = 0) {
-  const root = path.resolve("dist/renderer");
+  const root = path.join(repoRoot, "dist/renderer");
   const processes = new BackendProcesses(
-    path.resolve("dist/main/backend_entry.py"),
+    path.join(repoRoot, "dist/main/backend_entry.py"),
   );
   const token = randomBytes(32).toString("base64url");
   const expected = Buffer.from("Bearer " + token);
@@ -43,10 +46,17 @@ export async function browserServer(settings: ProjectSettings, port = 0) {
             : url.endsWith(".css")
               ? "text/css"
               : "text/javascript";
-        const file = await readFile(
-          path.join(root, url === "/" ? "index.html" : url),
-          "utf8",
-        );
+        let file: string;
+        try {
+          file = await readFile(
+            path.join(root, url === "/" ? "index.html" : url),
+            "utf8",
+          );
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT")
+            return deny(404);
+          return deny(500);
+        }
         res.setHeader("Content-Type", type + "; charset=utf-8");
         res.end(
           url === "/"
@@ -76,7 +86,15 @@ export async function browserServer(settings: ProjectSettings, port = 0) {
       let data;
       switch (method) {
         case "preferences":
-          data = { defaults: settings, project: settings };
+          if (launching) await launching.catch(() => undefined);
+          if (stopping) await stopping.catch(() => undefined);
+          if (client && !processes.hasChildren()) client = undefined;
+          data = {
+            defaults: settings,
+            project: settings,
+            active: client?.info,
+            activeProject: client ? settings : undefined,
+          };
           break;
         case "launchLog":
           data = processes.diagnostics();
@@ -85,6 +103,8 @@ export async function browserServer(settings: ProjectSettings, port = 0) {
           if (stopping) throw new Error("项目正在关闭，请稍后重新连接");
           if (client && !processes.hasChildren()) client = undefined;
           if (!client) {
+            if (!launching && processes.hasChildren())
+              throw new Error("请先关闭当前连接");
             launching ??= processes.launch(settings);
             try {
               client = await launching;
@@ -95,7 +115,7 @@ export async function browserServer(settings: ProjectSettings, port = 0) {
           data = client.info;
           break;
         case "request":
-          if (!client || client.info.id !== input?.connectionId)
+          if (!client || stopping || client.info.id !== input?.connectionId)
             throw new Error("项目连接已失效，请刷新页面");
           data = await client.request(input);
           break;

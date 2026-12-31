@@ -10,6 +10,38 @@ Electron 主进程用项目目录作 cwd，启动 `ucagent global --root <项目
 
 接入本机已有实例时，主进程直接请求指定回环端口。远程连接会启动一个受管 OpenSSH 子进程，把权限隔离的临时 Unix socket 转发到远端回环地址。密码在连接表单提交后清除，主进程用它发起 HTTP Basic 鉴权。SSH 选项与服务 URL 由主进程构造，HTTP 客户端禁止自动跳转。
 
+## 开发与安装目录
+
+开发时 `UC-Desktop/UCAgent/` 是独立的 Git 工作树，Desktop 的构建脚本读取它来生成配套版本。安装后无需保留这两个源码目录。
+
+```text
+Python 环境/
+├── bin/                     ucagent 和 uc-desktop
+└── lib/python3.x/site-packages/
+    ├── ucagent/             框架
+    └── uc_desktop/          客户端和 Electron
+
+/opt/uc-desktop/             Ubuntu 安装路径，便携包可整体移动
+├── uc-desktop
+├── electron
+├── resources/app/           窗口、主进程和后端入口
+├── runtime.json             配套版本和相对路径
+└── runtime/
+    ├── bin/python
+    └── lib/python3.12/site-packages/ucagent/
+```
+
+Python 安装中两个模块平级。组合包 `uc-desktop` 只声明精确版本依赖，命令由 `uc-desktop-client` 提供。Ubuntu 包另安装 `/usr/bin/uc-desktop` 和应用菜单入口。项目及 `workspace/` 由运行 Global 的机器管理，用户偏好保存在客户端，远程连接无需复制项目。
+
+```text
+ucagent desktop ── 当前解释器和源码 ──┐
+uc-desktop 或图标 ── 选项目及环境 ────┴─ 启动本地 Global → 身份校验 → 工作台
+任一入口 --connect ── 本机或 SSH ────── 连接已有 Global → 身份校验 → 工作台
+
+关闭本地项目 → 停止本窗口启动的 Global → Master 继续管理已提交的任务
+断开已有实例 → 释放连接及本次 SSH 隧道 → 外部 Global 和 Master 继续运行
+```
+
 ## 数据与控制
 
 - `GET /api/session` 返回控制器状态。桌面要求协议 1 和 `messages`，按其余能力决定可用操作，同时检查 Global 角色、管理根路径与就绪状态。本地启动校验项目的 `workspace`，初次接入已有实例采用服务返回的绝对管理根，再从最近记录连接时核对保存的管理根。后续请求携带 Global 的 `expected_client_id`。

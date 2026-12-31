@@ -43,6 +43,7 @@ test("desktop transport authenticates Global and retains message and execution i
             "workbench",
             "messages",
             "guidance",
+            "related_tasks",
           ],
           protocol: 1,
           workspace_dir: "/project/workspace",
@@ -127,6 +128,64 @@ test("desktop transport authenticates Global and retains message and execution i
   );
   for (const p of ["/etc/passwd", "../secret", "a/../../b", "a\\b"])
     assert.throws(() => workspacePath(p));
+  await assert.rejects(
+    () =>
+      client.request({
+        connectionId: client.info.id,
+        action: "related",
+        requestIds: "abc" as any,
+      }),
+    /消息/,
+  );
+  await assert.rejects(
+    () =>
+      client.request({
+        connectionId: client.info.id,
+        action: "changes",
+        after: 1,
+        visible: "not-array" as any,
+      }),
+    /可见任务/,
+  );
+  await assert.rejects(
+    () =>
+      client.request({
+        connectionId: client.info.id,
+        action: "start",
+        submissionId: "bad-extra",
+        workflow: {
+          dut_name: "Alpha",
+          source_workspace: "/work",
+          workflow: "p:w",
+          agent_mode: "single",
+          instruction: "go",
+          launch_profile: "standard",
+          independent: false,
+          extra: true,
+        } as any,
+      }),
+    /无效的工作流字段/,
+  );
+  await assert.rejects(
+    () =>
+      client.request({
+        connectionId: client.info.id,
+        action: "act",
+        taskId: "task-1",
+        clientId: "run",
+        body: {
+          action: "recover",
+          expected_revision: 1,
+          recovery: {
+            issue_id: "i",
+            action: "resume",
+            message: "ok",
+            injected: true,
+          } as any,
+        },
+      }),
+    /无效的恢复字段/,
+  );
 });
 
 test("events deduplicate within a stream and reset across executions without merging actors", () => {
@@ -172,6 +231,50 @@ test("events deduplicate within a stream and reset across executions without mer
   });
   assert.equal(state.rows.length, 1);
   assert.equal(state.rows[0].text, "new");
+  // Generation switch without reset clears stale notice, and oversized single rows are retained.
+  const huge = appendPage(
+    { generation: "old", rows: [row], notice: "stale notice" },
+    {
+      generation: "next",
+      data: [{ ...row, id: 9, text: "x".repeat(650000) }],
+      cursor: 9,
+      gap: false,
+      reset: false,
+      has_more: false,
+    },
+  );
+  assert.equal(huge.rows.length, 1);
+  assert.equal(huge.notice, "");
+});
+
+test("startPoller queues manual triggers while a tick is in flight", async () => {
+  const { startPoller } = await import("../src/renderer/poller");
+  let runs = 0;
+  let releaseFirst!: () => void;
+  const firstDone = new Promise<void>((r) => {
+    releaseFirst = r;
+  });
+  let secondRan!: () => void;
+  const secondDone = new Promise<void>((r) => {
+    secondRan = r;
+  });
+  const poller = startPoller(
+    async () => {
+      runs++;
+      if (runs === 1) await firstDone;
+      if (runs === 2) secondRan();
+    },
+    () => 60000,
+  );
+  try {
+    assert.equal(runs, 1);
+    poller.trigger();
+    releaseFirst();
+    await secondDone;
+    assert.equal(runs, 2);
+  } finally {
+    poller.stop();
+  }
 });
 
 test("backend children use selected Python and explicit tools even without a shell profile", async (t) => {

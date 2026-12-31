@@ -187,19 +187,35 @@ export class BackendProcesses {
           return client;
         } catch (e) {
           if (e instanceof SessionMismatch) {
-            child.kill("SIGTERM");
+            await this.abortStartup(client.info.id);
             throw e;
           }
           last = (e as Error).message;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
-      child.kill("SIGTERM");
+      await this.abortStartup(client.info.id);
       throw new Error(
         `UCAgent 启动超过 120 秒，已请求安全关闭。${last}\n${this.log.slice(-5000)}`,
       );
     } finally {
       this.launching = false;
+    }
+  }
+  /** Clean up a child that never established a ready session so failed launches never orphan ownership. */
+  private async abortStartup(id: string): Promise<void> {
+    const record = this.children.get(id);
+    if (!record) return;
+    record.child.kill("SIGTERM");
+    const deadline = Date.now() + 5000;
+    while (this.children.has(id) && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    if (this.children.has(id)) {
+      record.child.kill("SIGKILL");
+      const killDeadline = Date.now() + 2000;
+      while (this.children.has(id) && Date.now() < killDeadline)
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      this.children.delete(id);
     }
   }
   /** Request cooperative shutdown and retain ownership until the child actually exits. */

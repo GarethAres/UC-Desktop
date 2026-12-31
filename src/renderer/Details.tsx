@@ -182,6 +182,10 @@ export function Files({
     </>
   );
 }
+function artifactPaths(artifacts: AgentSnapshot["artifacts"]): string[] {
+  if (!artifacts) return [];
+  return Array.isArray(artifacts) ? artifacts : Object.keys(artifacts);
+}
 export function Artifacts({
   s,
   open,
@@ -190,7 +194,7 @@ export function Artifacts({
   open: (p: string) => void;
 }) {
   if (s.evidence_status !== "accepted") return <small>暂无已验收产物</small>;
-  const files = Object.keys(s.artifacts ?? {});
+  const files = artifactPaths(s.artifacts);
   return files.length ? (
     <Files
       changes={Object.fromEntries(files.map((f) => [f, "↗"]))}
@@ -390,7 +394,7 @@ export function Results({
     <>
       <div className="between">
         <h2>{s.dut_name} 验证结果</h2>
-        {filesEnabled && report && Object.hasOwn(s.artifacts ?? {}, report) && (
+        {filesEnabled && report && artifactPaths(s.artifacts).includes(report) && (
           <button className="btn" onClick={() => open(report)}>
             <Icon name="file" />
             查看报告

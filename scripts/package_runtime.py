@@ -9,6 +9,7 @@ import sys
 import tomllib
 from tempfile import TemporaryDirectory
 
+from packaging.requirements import Requirement
 from packaging.version import Version
 from setuptools_scm import get_version
 
@@ -25,11 +26,13 @@ def build_backend(tree, wheels):
     version = f"{base}+{build_id}"
     client = json.loads((ROOT / "package.json").read_text())["version"]
     extras = tomllib.loads((tree / "pyproject.toml").read_text())["project"]["optional-dependencies"]
-    if extras["desktop"] != [f"uc-desktop-client=={client}"]:
-        raise ValueError("UCAgent[desktop] must select this client version")
+    reqs = [Requirement(spec) for spec in extras.get("desktop", [])]
+    if (len(reqs) != 1 or reqs[0].name.lower() != "uc-desktop-client"
+            or Version(client) not in reqs[0].specifier):
+        raise ValueError("UCAgent[desktop] must accept this client version")
     for project in (tree / "ucagent/applications").glob("*/pyproject.toml"):
         pin_application(project.parent, version, build_id)
-    subprocess.run(["uv", "build", "--wheel", "--out-dir", str(wheels), str(tree)],
+    subprocess.run(["uv", "build", "--wheel", "--no-create-gitignore", "--out-dir", str(wheels), str(tree)],
                    env=dict(os.environ, SETUPTOOLS_SCM_PRETEND_VERSION_FOR_UCAGENT=version), check=True)
     return version
 
@@ -69,26 +72,22 @@ def build_client(stage, output, wheels):
     client.mkdir()
     shutil.copy2(ROOT / "scripts/client_setup.py", client / "setup.py")
     shutil.copytree(output, client / "uc_desktop", symlinks=True)
-    subprocess.run(["uv", "build", "--wheel", "--out-dir", wheels, client], check=True)
+    subprocess.run(["uv", "build", "--wheel", "--no-create-gitignore", "--out-dir", wheels, client], check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("wheels", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("bundle", type=Path)
     args = parser.parse_args()
-    wheels = args.wheels.resolve()
+    output = args.bundle.resolve()
+    wheels = output.parent / "wheels"
     with TemporaryDirectory(prefix="desktop-backend-") as tmp:
-        output = args.output.resolve()
         stage = Path(tmp)
-        built = stage / "wheels"
-        version = build_backend(stage / "tree", built)
-        build_client(stage, output, built)
-        install_runtime(stage, built, version, output)
-        subprocess.run(["uv", "build", "--wheel", "--out-dir", built, ROOT], check=True)
-        wheels.mkdir(parents=True, exist_ok=True)
-        for wheel in built.glob("*.whl"):
-            shutil.copy2(wheel, wheels)
+        version = build_backend(stage / "tree", wheels)
+        build_client(stage, output, wheels)
+        install_runtime(stage, wheels, version, output)
+        # The staged project has its own release/ manifest and cannot see checkout build caches.
+        subprocess.run(["uv", "build", "--wheel", "--no-create-gitignore", "--out-dir", wheels, output.parents[1]], check=True)
         (wheels / "desktop-extra.txt").write_text(f"UCAgent[desktop]=={version}\n", encoding="utf-8")
         print(f"Built desktop wheels in {wheels} for UCAgent {version}")
 

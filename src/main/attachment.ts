@@ -124,9 +124,15 @@ export async function attach(input: AttachSettings) {
       if (mismatch) throw mismatch;
       if (attempts >= 4) throw new Error("SSH 重连失败，请断开后重新连接");
       if (Date.now() < next) throw new Error("SSH 已断开，等待重新连接");
-      next = Date.now() + 1000 * 2 ** attempts++;
+      const currentAttempt = attempts++;
       await link?.close();
-      const replacement = await tunnel(host, port);
+      let replacement: Awaited<ReturnType<typeof tunnel>>;
+      try {
+        replacement = await tunnel(host, port);
+      } catch (error) {
+        next = Date.now() + 1000 * 2 ** currentAttempt;
+        throw error;
+      }
       try {
         if (closing) throw new Error("连接已关闭");
         await client.replaceSocket(replacement.socket);
@@ -135,6 +141,7 @@ export async function attach(input: AttachSettings) {
         next = 0;
       } catch (error) {
         if (error instanceof SessionMismatch) mismatch = error;
+        else next = Date.now() + 1000 * 2 ** currentAttempt;
         await replacement.close();
         throw error;
       }

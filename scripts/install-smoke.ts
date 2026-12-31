@@ -1,7 +1,7 @@
 /** Exercise actual installed commands in fresh environments with an isolated project and scripted model. */
 import assert from "node:assert/strict";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   cp,
   mkdtemp,
@@ -16,15 +16,15 @@ import { tmpdir } from "node:os";
 import { _electron as electron, type ElectronApplication } from "playwright";
 import { fixture } from "../tests/fixture";
 
-const root = await mkdtemp(path.join(tmpdir(), "desktop-install-"));
-// uv can reuse wheels by URL across rebuilds of the same version. Always test this build.
-const wheels = path.join(root, "wheels");
 const native = path.resolve(
   process.env.UC_DESKTOP_PACKAGED || "release/UC-DeskTop-linux-" + process.arch,
 );
 const manifest = JSON.parse(
   await readFile(path.join(native, "runtime.json"), "utf8"),
 );
+const root = await mkdtemp(path.join(tmpdir(), "desktop-install-"));
+// uv can reuse wheels by URL across rebuilds of the same version. Always test this build.
+const wheels = path.join(root, "wheels");
 const expected = manifest.version;
 const host = "UCAgent==" + expected;
 function run(command: string, args: string[]) {
@@ -84,6 +84,42 @@ async function install(name: string, ...spec: string[]) {
   return { prefix, python, site, bin };
 }
 
+async function installedEntry(
+  dir: string,
+  executablePath: string,
+  command: string[],
+) {
+  // The production CLI accepts no Chromium flags. Relay Playwright's own arguments at
+  // the Electron boundary only, inside this private disposable installation.
+  const original = path.join(path.dirname(executablePath), "electron-bin");
+  const flags = path.join(dir, "flags.json");
+  const launch = path.join(dir, "entry");
+  await writeFile(
+    launch,
+    `#!/usr/bin/python3
+import os,sys,json
+with open(${JSON.stringify(flags)},"w") as f: json.dump(sys.argv[1:],f)
+args=${JSON.stringify(command)}
+if args[-1]=="--connect": args.append(os.environ.pop("UC_DESKTOP_CONNECT"))
+os.execv(args[0],args)
+`,
+    { mode: 0o700 },
+  );
+  await rename(executablePath, original);
+  await writeFile(
+    executablePath,
+    `#!/usr/bin/python3
+import os,sys,json
+assert len(sys.argv)==1
+program=${JSON.stringify(original)}
+with open(${JSON.stringify(flags)}) as f: args=json.load(f)
+os.execv(program,[program,*args])
+`,
+    { mode: 0o700 },
+  );
+  return launch;
+}
+
 type Env = Awaited<ReturnType<typeof install>>;
 async function exercise(
   mode: "native" | "paired" | "extra" | "external",
@@ -112,7 +148,7 @@ Path(${JSON.stringify(probe)}).write_text(json.dumps([sys.executable, ucagent.__
       path.join(f.project, "config.yaml"),
       JSON.stringify(config),
     );
-    const env = {
+    const env: Record<string, string> = {
       ...f.env,
       UC_DESKTOP_USER_DATA: profile,
       PYTHONPATH: [f.root, f.env.PYTHONPATH, alternate && hostEnv.site]
@@ -138,38 +174,11 @@ Path(${JSON.stringify(probe)}).write_text(json.dumps([sys.executable, ucagent.__
       );
     }
     if (ui) {
-      // The production CLI accepts no Chromium flags. Relay Playwright's own arguments at
-      // the Electron boundary only, inside this private disposable installation.
-      const original = path.join(appDir, "electron-bin");
-      const flags = path.join(f.root, "flags.json");
-      const launch = path.join(f.root, "entry");
       const command = caller
         ? [path.join(hostEnv.bin, "ucagent"), "desktop"]
         : [path.join(ui.bin, "uc-desktop")];
-      await writeFile(
-        launch,
-        `#!/usr/bin/python3
-import os,sys,json
-with open(${JSON.stringify(flags)},"w") as f: json.dump(sys.argv[1:],f)
-args=${JSON.stringify(command)}
-os.execv(args[0],args)
-`,
-        { mode: 0o700 },
-      );
-      await rename(executablePath, original);
-      await writeFile(
-        executablePath,
-        `#!/usr/bin/python3
-import os,sys,json
-assert len(sys.argv)==1
-program=${JSON.stringify(original)}
-with open(${JSON.stringify(flags)}) as f: args=json.load(f)
-os.execv(program,[program,*args])
-`,
-        { mode: 0o700 },
-      );
+      executablePath = await installedEntry(f.root, executablePath, command);
       env.PATH = ui.bin + path.delimiter + process.env.PATH;
-      executablePath = launch;
     }
     app = await electron.launch({
       executablePath,
@@ -293,7 +302,11 @@ os.execv(program,[program,*args])
 try {
   await cp(path.resolve("release/wheels"), wheels, { recursive: true });
   const plain = await install("plain", host);
-  const paired = await install("paired", "uc-desktop");
+  const meta = (await readdir(wheels)).filter((name) =>
+    /^uc_desktop-.*\.whl$/.test(name),
+  );
+  assert.equal(meta.length, 1);
+  const paired = await install("paired", path.join(wheels, meta[0]));
   const requirements = path.join(wheels, "desktop-extra.txt");
   assert.equal(
     (await readFile(requirements, "utf8")).trim(),
@@ -301,9 +314,49 @@ try {
   );
   const extra = await install("extra", "-r", requirements);
   const other = await install("other", "UCAgent[desktop]==" + expected);
+  const probe = spawnSync(
+    path.join(native, manifest.python),
+    ["-IB", path.join(native, "resources/app/dist/main/backend_entry.py")],
+    {
+      cwd: root,
+      encoding: "utf8",
+      input:
+        JSON.stringify({
+          source: path.join(native, manifest.source),
+          expectedVersion: "0.0.0+incompatible",
+          password: "fixture",
+          args: ["apps"],
+        }) + "\n",
+    },
+  );
+  assert.equal(probe.status, 1);
+  assert.ok(
+    probe.stderr.includes(
+      "Expected UCAgent 0.0.0+incompatible, loaded " +
+        expected +
+        " from " +
+        path.join(native, manifest.source, "ucagent/__init__.py"),
+    ),
+    probe.stderr,
+  );
+  console.log("PASS rejected mismatched backend version");
   await exercise("extra", extra, extra);
   await exercise("paired", paired, paired, plain);
   await exercise("external", plain, other);
+  const connect = await install("connect", "UCAgent[desktop]==" + expected);
+  const entry = await installedEntry(
+    root,
+    path.join(connect.site, "uc_desktop/electron"),
+    [path.join(connect.bin, "ucagent"), "desktop", "--connect"],
+  );
+  execFileSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/attach-smoke.ts"],
+    {
+      stdio: "inherit",
+      env: { ...process.env, UC_DESKTOP_TEST_ENTRY: entry },
+    },
+  );
   await exercise("native", {
     prefix: native,
     python: path.join(native, manifest.python),

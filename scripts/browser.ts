@@ -20,7 +20,8 @@ for (const item of [".opencode/bin", ".local/bin"]) {
     await access(dir);
     toolDirs.push(dir);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EACCES") throw e;
   }
 }
 const f = demo ? await fixture() : undefined;
@@ -28,6 +29,12 @@ if (f) {
   process.env.PYTHONPATH = f.env.PYTHONPATH;
   process.env.HOME = f.env.HOME;
 }
+const rawPort = process.env.UC_DESKTOP_PORT;
+const port =
+  rawPort === undefined ? 4174 : /^\d+$/.test(rawPort) ? Number(rawPort) : NaN;
+if (!Number.isInteger(port) || port < 1 || port > 65535)
+  throw new Error("UC_DESKTOP_PORT 必须是 1 到 65535 之间的整数");
+const callerCwd = process.env.UC_DESKTOP_CALLER_CWD || process.cwd();
 const root = await mkdtemp(path.join(tmpdir(), "uc-desktop-"));
 const file = path.join(root, "access");
 let service: Awaited<ReturnType<typeof browserServer>> | undefined;
@@ -39,11 +46,11 @@ try {
       python: path.resolve(
         process.env.UCAGENT_PYTHON || path.join(source, ".venv/bin/python"),
       ),
-      config: process.argv[3] ? path.resolve(process.argv[3]) : "",
+      config: process.argv[3] ? path.resolve(callerCwd, process.argv[3]) : "",
       backend: "",
       toolPath: toolDirs.join(path.delimiter),
     },
-    Number(process.env.UC_DESKTOP_PORT ?? 4174),
+    port,
   );
   if (f)
     console.log(
@@ -62,7 +69,16 @@ try {
     process.once("SIGTERM", resolve);
   });
 } finally {
-  await rm(root, { recursive: true, force: true });
-  await service?.close();
-  await f?.clean();
+  await rm(root, { recursive: true, force: true }).catch(() => undefined);
+  let closeError: unknown;
+  try {
+    await service?.close();
+  } catch (e) {
+    closeError = e;
+  }
+  try {
+    await f?.clean();
+  } finally {
+    if (closeError) throw closeError;
+  }
 }

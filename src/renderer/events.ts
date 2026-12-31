@@ -8,11 +8,10 @@ export interface Transcript {
   unavailable?: string;
 }
 export function appendPage(previous: Transcript, page: EventPage): Transcript {
-  let rows =
+  const switched =
     page.reset ||
-    (previous.generation && previous.generation !== page.generation)
-      ? []
-      : [...previous.rows];
+    (!!previous.generation && previous.generation !== page.generation);
+  let rows = switched ? [] : [...previous.rows];
   const ids = new Set(rows.map((r) => r.id));
   for (const row of page.data)
     if (!ids.has(row.id)) {
@@ -23,9 +22,11 @@ export function appendPage(previous: Transcript, page: EventPage): Transcript {
     ? "服务已重启，当前显示新执行的输出。"
     : page.gap
       ? "较早输出已不在实时缓冲中，当前记录不完整。"
-      : previous.notice;
+      : switched
+        ? ""
+        : previous.notice;
   let size = rows.reduce((n, r) => n + (r.content ?? r.text).length, 0);
-  while (rows.length > 1200 || size > 600000) {
+  while (rows.length > 1200 || (rows.length > 1 && size > 600000)) {
     const removed = rows.shift()!;
     size -= (removed.content ?? removed.text).length;
     notice = "已移除较早的界面输出；请在工作区查看完整日志。";

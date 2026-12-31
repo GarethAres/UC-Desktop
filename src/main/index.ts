@@ -20,13 +20,12 @@ import type {
   Request,
 } from "../shared/types";
 
-let session:
-  | {
-      settings?: ProjectSettings;
-      client: GlobalClient;
-      close: () => Promise<void>;
-    }
-  | undefined;
+type Session = {
+  settings?: ProjectSettings;
+  client: GlobalClient;
+  close: () => Promise<void>;
+};
+let session: Session | undefined;
 let connecting = false;
 let disconnecting: Promise<void> | undefined;
 function disconnect() {
@@ -135,7 +134,9 @@ async function start() {
       if ((await fs.stat(directory)).isDirectory())
         toolDirectories.push(directory);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EACCES")
+        throw error;
     }
   }
   preferences.defaults.toolPath = toolDirectories.join(path.delimiter);
@@ -245,27 +246,33 @@ async function start() {
     if (managing || connecting || session || processes.hasChildren())
       throw new Error("请先关闭当前连接");
     connecting = true;
+    let created: Session | undefined;
     try {
       if (request.kind === "attach") {
-        session = await attach(request.input);
-        remember(preferences, session.client.info.attached!);
+        created = await attach(request.input);
+        remember(preferences, created.client.info.attached!);
       } else {
         const { settings, effective, runtime } = localLaunch(
           preferences,
           request.input,
         );
         const client = await processes.launch(effective, runtime);
-        session = {
+        created = {
           client,
           settings,
           close: () => processes.stop(client.info.id),
         };
         rememberLaunch(preferences, settings);
       }
-      session.client.setStorage(app.getPath("userData"));
+      created.client.setStorage(app.getPath("userData"));
+      session = created;
       delete preferences.initial;
       await savePreferences();
       return session.client.info;
+    } catch (error) {
+      if (created && session !== created)
+        await created.close().catch(() => undefined);
+      throw error;
     } finally {
       connecting = false;
     }
@@ -316,6 +323,7 @@ async function start() {
             "将按 Global 的所有权规则安全收尾并保存。Master 托管的任务可继续运行。",
         });
         if (answer.response !== 1) return;
+        await disconnect();
         await processes.stopAll();
         if (processes.hasChildren())
           throw new Error("服务仍在启动，请等待启动完成后退出");

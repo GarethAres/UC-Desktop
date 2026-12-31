@@ -74,7 +74,7 @@ ucagent global --root workspace --ui none --no-web-terminal \
 
 ### 启动本地项目
 
-`--project DIR` 优先使用此项目已保存的设置。若能确定 Python 环境，客户端会直接启动该项目，否则先打开配置页。也可以在工作台选择「本地项目」并填写以下内容。
+`uc-desktop --project DIR` 优先使用该项目保存的环境，首次打开使用安装时配套的环境。`ucagent desktop --project DIR` 始终用发起命令的 Python 和 UCAgent，沿用项目的模型、配置文件及工具目录，保留原有自定义路径。两种入口的 `--connect` 都只连接已有实例，不能和 `--project` 同时使用。也可以在工作台选择「本地项目」并填写以下内容。
 
 - **项目目录**：与 Global TUI 相同的项目根目录，里面包含待验证的 DUT 目录。
 - **UCAgent 运行环境** 默认使用安装时配套的版本。从源码运行则检测 `UCAgent/.venv/bin/python`。切换到「自定义本地环境」可选择另一套装有相关依赖的 Python。
@@ -140,7 +140,7 @@ Global 恢复队列及最近 20 个已结束回合的有限回复记录。消息
 git clone --branch desktop https://github.com/XS-MLVP/UCAgent.git UCAgent
 ```
 
-`ucagent desktop` 需要包含环境绑定入口的 UCAgent 和可执行的 `uc-desktop`。开发时可将本仓库根目录加入 PATH。首次安装 Python 依赖时运行以下命令。
+`ucagent desktop` 需要包含环境绑定入口的 UCAgent 和可执行的 `uc-desktop`。开发时可将本仓库根目录加入 PATH。首次安装 Python 依赖时运行以下命令。后续拉取时如果 `pyproject.toml` 或安装入口发生变化，请在 `UCAgent/` 中重新运行 `uv pip install -e . pytest` 以刷新安装元数据。
 
 ```bash
 cd UCAgent
@@ -176,7 +176,9 @@ UC_DESKTOP_PACKAGED=release/UC-DeskTop-linux-x64 pnpm test:desktop
 
 打包需要 uv 管理的 CPython 3.12 和配套的 UCAgent Git 工作树。`pnpm package` 在临时目录中构建 UCAgent，使用包含未提交修改的源码标识锁定完整版本。`release/wheels/` 中包含 UCAgent、`uc-desktop-client`、`uc-desktop` 三个 wheel，以及选装所需的 `desktop-extra.txt`。分发 Python 安装包时请一起提供该目录。
 
-集成与窗口测试默认使用内嵌的 UCAgent；可设置 `UCAGENT_SOURCE` 和 `UCAGENT_PYTHON`。它们创建临时项目，启动真实 Global/Master/Single/Super/Sub，只将模型决策替换为确定性测试后端；会写实际文件、执行 Checker 和审核门禁，不调用付费模型，不跑 DUT 仿真。窗口测试会打开和关闭测试窗口，请让它自行完成。
+每次打包先在 `release/` 下的临时目录生成整套产物，成功后替换便携目录、压缩包和 `wheels/`。`pnpm package:deb` 还会替换本项目的 Ubuntu amd64 安装包。如需保留历史版本，请先移至其他目录。将自建文件放在 `wheels/` 外，遇到无关文件时构建会停止并保留原目录。
+
+集成与窗口测试默认使用本仓库下的 `UCAgent/` 源码及其 `.venv/bin/python`，可通过 `UCAGENT_SOURCE` 和 `UCAGENT_PYTHON` 更换。`UC_DESKTOP_PACKAGED` 指定要测试的客户端目录。`test:install` 另行创建干净的安装环境，并验证原生包实际使用其自带的 Python 和 UCAgent。它们创建临时项目，启动真实 Global/Master/Single/Super/Sub，只将模型决策替换为确定性测试后端；会写实际文件、执行 Checker 和审核门禁，不调用付费模型，不跑 DUT 仿真。窗口测试会打开和关闭测试窗口，请让它自行完成。
 
 `pnpm exec tsx scripts/live-validation.ts` 是单独的真实模型测试，使用本机已配置的 OpenCode，可能产生模型费用。执行前确保 `opencode` 在终端 PATH 中。该测试仍是小型文件工作流，不代表 DUT 仿真验证。
 

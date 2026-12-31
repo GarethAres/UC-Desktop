@@ -38,6 +38,7 @@ import {
   ErrorBanner,
   Composer,
 } from "./conversation";
+import { startPoller } from "./poller";
 
 export function streamKey(target: PageTarget) {
   return [target.taskId, target.clientId, target.subId, target.subAttempt]
@@ -48,6 +49,7 @@ export function streamKey(target: PageTarget) {
 export interface PageCache {
   draft: string;
   scroll: number;
+  follow: boolean;
   message: Transcript;
   console: Transcript;
   mode: "guidance" | "command";
@@ -110,6 +112,8 @@ export function AgentPage({
       }
     >
   >();
+  const [logsError, setLogsError] = useState("");
+  const [logsReload, setLogsReload] = useState(0);
   const [readProblem, setReadProblem] = useState("");
   const [operations, setOperations] = useState<any[]>([]),
     [files, setFiles] = useState<any[]>([]),
@@ -127,11 +131,12 @@ export function AgentPage({
     draft,
     mode,
     scroll: saved?.scroll ?? 0,
+    follow: saved ? saved.follow : true,
   });
   refs.current.draft = draft;
   refs.current.mode = mode;
   const viewport = useRef<HTMLDivElement>(null),
-    follow = useRef(!saved),
+    follow = useRef(saved ? saved.follow : true),
     live = useRef(true),
     snapRef = useRef<AgentSnapshot | null>(null),
     opIds = useRef(new Set<string>()),
@@ -148,181 +153,174 @@ export function AgentPage({
   const childPage = useRef({ after: "", before: "" });
   useEffect(() => {
     live.current = true;
-    let disposed = false,
-      running = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let disposed = false;
 
     let failures = 0;
     let logged = "";
     const finished = new Map<string, any>();
     let restored = false;
-    async function poll() {
-      if (disposed || running) return;
-      running = true;
-      let loaded = false;
-      try {
-        const next = await call<AgentSnapshot>({
-          action: "snapshot",
-          ...childPage.current,
-        });
+    const poller = startPoller(
+      async () => {
         if (disposed) return;
-        const streamId = next.stream_id;
-        if (target.clientId && streamId !== stream)
-          throw new Error("任务执行身份变更，请重新选择任务");
-        if (!target.clientId) {
-          navigate({ ...target, clientId: next.client_id });
-          return;
-        }
-        if (target.historical) {
-          next.readonly = true;
-          next.orchestrated = false;
-          next.workflow_actions = [];
-        }
-        snapRef.current = next;
-        setSnapshot(next);
-        setOnline(!next.connection_error);
-        loaded = true;
-        const problems: string[] = [];
-        async function resource(label: string, load: () => Promise<void>) {
-          try {
-            await load();
-          } catch (error) {
-            problems.push(label + " · " + (error as Error).message);
+        let loaded = false;
+        try {
+          const next = await call<AgentSnapshot>({
+            action: "snapshot",
+            ...childPage.current,
+          });
+          if (disposed) return;
+          const streamId = next.stream_id;
+          if (target.clientId && streamId !== stream)
+            throw new Error("任务执行身份变更，请重新选择任务");
+          if (!target.clientId) {
+            navigate({ ...target, clientId: next.client_id });
+            return;
           }
-        }
-        await Promise.all([
-          resource("子任务", async () => {
-            if (!target.subId && !target.historical) {
-              if (next.agent_role === "single") setChildren([]);
-              else {
-                const tree = await call<{ children: AgentSnapshot[] }>({
-                  action: "children",
-                  ...childPage.current,
-                });
-                if (disposed) return;
-                setChildren(tree.children);
-              }
+          if (target.historical) {
+            next.readonly = true;
+            next.orchestrated = false;
+            next.workflow_actions = [];
+          }
+          snapRef.current = next;
+          setSnapshot(next);
+          setOnline(!next.connection_error);
+          loaded = true;
+          const problems: string[] = [];
+          async function resource(label: string, load: () => Promise<void>) {
+            try {
+              await load();
+            } catch (error) {
+              problems.push(label + " · " + (error as Error).message);
             }
-          }),
-          ...(["message", "console"] as const).map((channel) =>
-            resource(channel === "message" ? "消息" : "Console", async () => {
-              for (let i = 0; i < 3; i++) {
-                const tr = refs.current[channel];
-                const page = await call<EventPage>({
-                  action: "events",
-                  clientId: next.client_id,
-                  channel,
-                  after: tr.cursor,
-                  generation: tr.generation,
-                });
-                if (disposed) return;
-                if (page.available === false) {
-                  refs.current[channel] = {
-                    ...tr,
-                    unavailable: page.message || "此执行没有结构化历史输出",
-                  };
-                  break;
+          }
+          await Promise.all([
+            resource("子任务", async () => {
+              if (!target.subId && !target.historical) {
+                if (next.agent_role === "single") setChildren([]);
+                else {
+                  const tree = await call<{ children: AgentSnapshot[] }>({
+                    action: "children",
+                    ...childPage.current,
+                  });
+                  if (disposed) return;
+                  setChildren(tree.children);
                 }
-                refs.current[channel] = appendPage(tr, page);
-                if (!page.has_more) break;
               }
-              if (!disposed)
-                (channel === "message" ? setEvents : setSystem)(
-                  refs.current[channel],
-                );
             }),
-          ),
-          resource("日志", async () => {
-            if (
-              has("actor_logs") &&
-              next.readonly &&
-              !next.connected &&
-              (next.historical ||
-                ["stopped", "failed"].includes(next.process_status ?? "")) &&
-              logged !== streamId
-            ) {
-              const saved = await call<NonNullable<typeof logs>>({
-                action: "logs",
-                clientId: next.client_id,
-              });
-              if (disposed) return;
-              logged = streamId;
-              setLogs(saved);
-            }
-          }),
-          resource("操作回执", async () => {
-            if (!next.readonly && has("operation_query")) {
-              if (!restored) {
-                for (const id of await call<string[]>({ action: "operations" }))
-                  opIds.current.add(id);
-                restored = true;
-              }
-              const results = await Promise.all(
-                [...opIds.current].slice(-10).map(async (id) => {
-                  if (finished.has(id)) return finished.get(id);
-                  try {
-                    const result = await call<{ state: string }>({
-                      action: "operation",
-                      operationId: id,
-                      clientId: next.client_id,
-                    });
-                    if (
-                      ["succeeded", "failed", "cancelled"].includes(
-                        result.state,
-                      )
-                    )
-                      finished.set(id, result);
-                    return result;
-                  } catch (e) {
-                    if (/HTTP 404/.test((e as Error).message)) {
-                      opIds.current.delete(id);
-                      setNotice("较早操作已离开后端保留范围。");
-                    } else throw e;
+            ...(["message", "console"] as const).map((channel) =>
+              resource(channel === "message" ? "消息" : "Console", async () => {
+                for (let i = 0; i < 3; i++) {
+                  const tr = refs.current[channel];
+                  const page = await call<EventPage>({
+                    action: "events",
+                    clientId: next.client_id,
+                    channel,
+                    after: tr.cursor,
+                    generation: tr.generation,
+                  });
+                  if (disposed) return;
+                  if (page.available === false) {
+                    refs.current[channel] = {
+                      ...tr,
+                      unavailable: page.message || "此执行没有结构化历史输出",
+                    };
+                    break;
                   }
-                }),
-              );
-              if (disposed) return;
-              for (const id of finished.keys())
-                if (!opIds.current.has(id)) finished.delete(id);
-              setOperations(results.filter(Boolean));
-            }
-          }),
-        ]);
-        if (!disposed) setReadProblem(problems.join(" / "));
-        failures = 0;
-      } catch (e) {
-        if (!disposed) {
-          if (!loaded) {
-            setOnline(false);
-            failures++;
-          }
-          setReadProblem((e as Error).message);
-        }
-      } finally {
-        running = false;
-        if (!disposed)
-          timer = setTimeout(
-            poll,
-            Math.min(
-              30000,
-              Math.max(
-                document.hidden ? 8000 : 0,
-                target.historical ? 15000 : 1800 * 2 ** Math.min(5, failures),
-              ),
+                  refs.current[channel] = appendPage(tr, page);
+                  if (!page.has_more) break;
+                }
+                if (!disposed)
+                  (channel === "message" ? setEvents : setSystem)(
+                    refs.current[channel],
+                  );
+              }),
             ),
-          );
-      }
-    }
-    refresh.current = () => {
-      clearTimeout(timer);
-      void poll();
-    };
-    void poll();
+            resource("日志", async () => {
+              if (
+                has("actor_logs") &&
+                next.readonly &&
+                !next.connected &&
+                (next.historical ||
+                  ["stopped", "failed"].includes(next.process_status ?? "")) &&
+                logged !== streamId
+              ) {
+                const saved = await call<NonNullable<typeof logs>>({
+                  action: "logs",
+                  clientId: next.client_id,
+                });
+                if (disposed) return;
+                logged = streamId;
+                setLogs(saved);
+              }
+            }),
+            resource("操作回执", async () => {
+              if (!next.readonly && has("operation_query")) {
+                if (!restored) {
+                  for (const id of await call<string[]>({
+                    action: "operations",
+                  }))
+                    opIds.current.add(id);
+                  restored = true;
+                }
+                const results = await Promise.all(
+                  [...opIds.current].slice(-10).map(async (id) => {
+                    if (finished.has(id)) return finished.get(id);
+                    try {
+                      const result = await call<{ state: string }>({
+                        action: "operation",
+                        operationId: id,
+                        clientId: next.client_id,
+                      });
+                      if (
+                        ["succeeded", "failed", "cancelled"].includes(
+                          result.state,
+                        )
+                      )
+                        finished.set(id, result);
+                      return result;
+                    } catch (e) {
+                      if (/HTTP 404/.test((e as Error).message)) {
+                        opIds.current.delete(id);
+                        setNotice("较早操作已离开后端保留范围。");
+                      } else throw e;
+                    }
+                  }),
+                );
+                if (disposed) return;
+                for (const id of finished.keys())
+                  if (!opIds.current.has(id)) finished.delete(id);
+                setOperations(results.filter(Boolean));
+              }
+            }),
+          ]);
+          if (!disposed) setReadProblem(problems.join(" / "));
+          failures = 0;
+        } catch (e) {
+          if (!disposed) {
+            if (!loaded) {
+              setOnline(false);
+              failures++;
+            }
+            setReadProblem((e as Error).message);
+          }
+        }
+      },
+      () =>
+        Math.min(
+          30000,
+          Math.max(
+            document.hidden ? 8000 : 0,
+            target.historical ? 15000 : 1800 * 2 ** Math.min(5, failures),
+          ),
+        ),
+    );
+    refresh.current = () => poller.trigger();
     if (viewport.current) viewport.current.scrollTop = refs.current.scroll;
     return () => {
       disposed = true;
       live.current = false;
-      clearTimeout(timer);
+      poller.stop();
+      refs.current.follow = follow.current;
       cache.delete(cacheKey);
       cache.set(cacheKey, { ...refs.current });
       while (cache.size > 6) cache.delete(cache.keys().next().value!);
@@ -504,14 +502,19 @@ export function AgentPage({
   const stages = s?.mission?.stages ?? s?.stages ?? [];
 
   const [tab, setTab] = useState(0);
-  const [stage, setStage] = useState<Stage>();
+  const [stageIndex, setStageIndex] = useState<number>();
+  const stage =
+    stageIndex !== undefined
+      ? stages.find((st) => st.index === stageIndex)
+      : undefined;
   const [output, setOutput] = useState<StageOutput>();
   const [outputError, setOutputError] = useState("");
   const [reload, update] = useState(0);
   const [command, setCommand] = useState("");
-  const opened = useRef(false);
+  const openedKey = useRef("");
   const role = sub ? "Sub" : single ? "Single" : "Super";
   const viewIndex = stage?.index ?? s?.stage_index;
+  const lastOutputView = useRef<number | undefined>(undefined);
   const recent = JSON.stringify(
     s?.changed_files?.map(({ path, mtime }) => [path, mtime]),
   );
@@ -521,20 +524,26 @@ export function AgentPage({
   useEffect(() => {
     if (detail !== "logs" || !s) return;
     let stale = false;
+    setLogsError("");
     call<NonNullable<typeof logs>>({ action: "logs" })
       .then((value) => {
         if (!stale) setLogs(value);
       })
       .catch((e) => {
-        if (!stale) setError(e.message);
+        if (!stale) {
+          setLogsError(e.message);
+          setError(e.message);
+        }
       });
     return () => {
       stale = true;
     };
-  }, [detail, s?.client_id]);
+  }, [detail, s?.client_id, logsReload]);
   useEffect(() => {
-    if (!s || !target.openIssue || opened.current) return;
-    opened.current = true;
+    if (!s || !target.openIssue) return;
+    const key = `${target.openIssue.kind}:${target.openIssue.id}`;
+    if (openedKey.current === key) return;
+    openedKey.current = key;
     const { id, kind } = target.openIssue;
     if (
       id === s.recovery?.issue?.id &&
@@ -543,10 +552,13 @@ export function AgentPage({
     )
       void openRecovery(kind, id);
     else setError("待处理事项已变化，请核对最新状态。");
-  }, [s]);
+  }, [s, target.openIssue]);
   useEffect(() => {
     let stale = false;
-    setOutput(undefined);
+    if (lastOutputView.current !== viewIndex || !s?.connected) {
+      lastOutputView.current = viewIndex;
+      setOutput(undefined);
+    }
     setOutputError("");
     if (
       has("workbench") &&
@@ -580,7 +592,7 @@ export function AgentPage({
   ]);
   const pick = (n: number) => {
     panels.collapse();
-    setStage(stages.find((st) => st.index === n));
+    setStageIndex(n);
     update((n) => n + 1);
   };
   const flip = (after: string, before: string) => {
@@ -589,7 +601,7 @@ export function AgentPage({
   };
   function openFile(path: string) {
     panels.collapse();
-    setStage(undefined);
+    setStageIndex(undefined);
     setDirectory(path.split("/").slice(0, -1).join("/"));
     void read({ path });
   }
@@ -818,12 +830,13 @@ export function AgentPage({
           <pre className="console-text">
             {strip(system.rows.map((r) => r.text).join(""))}
           </pre>
-          {!sub && canAct && (
+          {!sub && online && !!s && !s.readonly && (
             <div className="row mono">
               (UnityChip)
               <input
                 className="grow mono"
                 value={command}
+                disabled={busy}
                 aria-label="Console 命令"
                 onChange={(e) => setCommand(e.target.value)}
                 onKeyDown={(e) => {
@@ -838,7 +851,10 @@ export function AgentPage({
                     });
                 }}
               />
-              <button onClick={() => void act({ action: "cancel_foreground" })}>
+              <button
+                disabled={busy}
+                onClick={() => void act({ action: "cancel_foreground" })}
+              >
                 中断前台命令
               </button>
             </div>
@@ -857,6 +873,11 @@ export function AgentPage({
                 <pre>{strip(v.text ?? v.message ?? "")}</pre>
               </details>
             ))
+          ) : logsError ? (
+            <div className="row">
+              <span className="red">日志读取失败：{logsError}</span>
+              <button onClick={() => setLogsReload((n) => n + 1)}>重试</button>
+            </div>
           ) : (
             <pre>正在读取日志…</pre>
           )}
@@ -1144,7 +1165,7 @@ export function AgentPage({
           <section role="dialog" className="settings-modal stack">
             <div className="between">
               <h3>{stage.title || stage.name}</h3>
-              <button onClick={() => setStage(undefined)}>关闭</button>
+              <button onClick={() => setStageIndex(undefined)}>关闭</button>
             </div>
             <p>{String(stage.desc ?? stage.description ?? "")}</p>
             <small>

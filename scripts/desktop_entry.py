@@ -1,10 +1,35 @@
 """Launch the client with its interpreter, preserving explicit UCAgent CLI ownership."""
 
-from importlib import metadata, util
+from importlib import machinery, metadata
 import json
 import os
 from pathlib import Path
 import sys
+import sysconfig
+
+
+def _interpreter_search_paths(site: Path) -> list[str]:
+    """Return sys.path entries belonging to this interpreter, excluding foreign PYTHONPATH."""
+    foreign = set()
+    for raw in os.environ.get("PYTHONPATH", "").split(os.pathsep):
+        if raw:
+            try:
+                foreign.add(os.path.realpath(raw))
+            except OSError:
+                pass
+    paths: list[str] = []
+    for candidate in (str(site), sysconfig.get_path("purelib"), sysconfig.get_path("platlib"), *sys.path):
+        if not candidate:
+            continue
+        try:
+            real = os.path.realpath(candidate)
+        except OSError:
+            continue
+        if real in foreign and real != os.path.realpath(str(site)):
+            continue
+        if candidate not in paths:
+            paths.append(candidate)
+    return paths
 
 
 def installed_runtime():
@@ -13,15 +38,25 @@ def installed_runtime():
     pair = next(metadata.distributions(name="uc-desktop", path=[str(site)]), None)
     if pair is not None:
         version, = (dep.split("==", 1)[1] for dep in pair.requires if dep.lower().startswith("ucagent=="))
-        source = site
+        if (site / "ucagent" / "__init__.py").is_file():
+            source = site
+        else:
+            spec = machinery.PathFinder.find_spec("ucagent", _interpreter_search_paths(site))
+            if spec is None or not spec.origin:
+                return None
+            source = Path(spec.origin).resolve().parents[1]
         kind = "bundled"
     else:
-        spec = util.find_spec("ucagent")
-        if spec is None:
+        search = _interpreter_search_paths(site)
+        spec = machinery.PathFinder.find_spec("ucagent", search)
+        if spec is None or not spec.origin:
             return None
         source = Path(spec.origin).resolve().parents[1]
         kind = "installed"
-        version = metadata.version("UCAgent")
+        dist = next(metadata.distributions(name="UCAgent", path=search), None)
+        if dist is None:
+            return None
+        version = dist.version
     return dict(kind=kind, python=sys.executable, source=str(source), version=version)
 
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Keep application options out of Electron's Chromium switches.
 set -eu
-unset UC_DESKTOP_PROJECT UC_DESKTOP_CONNECT
+unset UC_DESKTOP_PROJECT UC_DESKTOP_CONNECT ELECTRON_RUN_AS_NODE
 usage() {
   printf '%s\n' 'Usage: uc-desktop [--project DIR | --connect HOST[:PORT]]' \
     '  --project DIR       Open a project with the selected UCAgent runtime.' \

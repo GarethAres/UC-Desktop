@@ -1,0 +1,72 @@
+name: Desktop checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: XS-MLVP/UCAgent
+          ref: desktop
+          path: UCAgent
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v6
+      - name: Prepare the paired checkout
+        run: |
+          git -C UCAgent rev-parse HEAD
+          uv python install 3.12
+          uv venv --python 3.12 UCAgent/.venv
+          uv pip install --python UCAgent/.venv/bin/python -e ./UCAgent pytest
+          uv pip check --python UCAgent/.venv/bin/python
+          npm install --prefix "$RUNNER_TEMP/desktop-tools" "$(node -p 'require("./package.json").packageManager')"
+          export PATH="$RUNNER_TEMP/desktop-tools/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/desktop-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          pnpm install --frozen-lockfile
+          pnpm setup:electron
+      - name: Check the CLI, workbench and release builder
+        run: |
+          (cd UCAgent && .venv/bin/python -m pytest -q tests/test_desktop_cli.py tests/test_runtime_services.py -k "desktop_cli or generated_service")
+          pnpm test
+          pnpm package:deb
+      - name: Install and verify the Ubuntu package on the disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth ./release/uc-desktop_*_amd64.deb
+          /usr/bin/uc-desktop --help
+          test -f /usr/share/applications/uc-desktop.desktop
+          /opt/uc-desktop/runtime/bin/python -IB -c 'import ucagent; print(ucagent.__file__)'
+      - name: Run installation and workbench tests
+        env:
+          UC_DESKTOP_PACKAGED: /opt/uc-desktop
+        run: |
+          pnpm test:integration
+          xvfb-run -a pnpm test:install
+          xvfb-run -a pnpm test:desktop
+          xvfb-run -a pnpm test:attach
+          xvfb-run -a pnpm test:resilience
+          xvfb-run -a pnpm test:browser
+      - name: Check package removal
+        run: |
+          sudo apt-get purge -y uc-desktop
+          test ! -e /usr/bin/uc-desktop
+          test ! -e /opt/uc-desktop/electron
+          test ! -e /usr/share/applications/uc-desktop.desktop
+          test ! -e /etc/apparmor.d/uc-desktop

@@ -62,16 +62,17 @@ profile uc-desktop /opt/uc-desktop/electron flags=(unconfined) {
 }
 `,
   );
-  for (const [name, action, option] of [
-    ["postinst", "configure", "-r"],
-    ["prerm", "remove", "-R"],
+  await file("DEBIAN/conffiles", "/etc/apparmor.d/uc-desktop\n");
+  for (const [name, action, option, suffix] of [
+    ["postinst", "configure", "-r", ""],
+    ["prerm", "remove", "-R", " || true"],
   ]) {
     await file(
       "DEBIAN/" + name,
       `#!/bin/sh
 set -eu
 if [ "$1" = "${action}" ] && [ -f /etc/apparmor.d/uc-desktop ] && aa-enabled --quiet; then
-  apparmor_parser ${option} /etc/apparmor.d/uc-desktop
+  apparmor_parser ${option} /etc/apparmor.d/uc-desktop${suffix}
 fi
 `,
       0o755,

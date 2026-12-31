@@ -4,7 +4,14 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
-import { readFile, writeFile, mkdir, copyFile, unlink } from "node:fs/promises";
+import {
+  readdir,
+  readFile,
+  writeFile,
+  mkdir,
+  copyFile,
+  unlink,
+} from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fixture } from "../tests/fixture";
@@ -22,14 +29,15 @@ async function freePort() {
 
 const f = await fixture();
 const port = await freePort();
-const secret = randomBytes(32).toString("hex");
+// A leading dash is valid in Desktop's generated base64url passwords.
+const secret = "-" + randomBytes(32).toString("base64url");
 const profile = path.join(f.root, "profile");
 const passwordFile = path.join(f.root, "credential");
 const root = path.join(f.project, "workspace");
 let app: ElectronApplication | undefined;
 let backend: ChildProcess | undefined;
 let daemon: ChildProcess | undefined;
-const env: NodeJS.ProcessEnv = {
+const env: Record<string, string> = {
   ...f.env,
   UC_DESKTOP_USER_DATA: profile,
   UC_DESKTOP_CONNECT: "localhost:" + port,
@@ -167,11 +175,16 @@ try {
     ).client_id;
   const original = await identity();
   const target = process.env.UC_DESKTOP_PACKAGED;
+  const entry = process.env.UC_DESKTOP_TEST_ENTRY;
+  const caller = path.join(f.root, "caller");
+  if (entry) await mkdir(caller);
   app = await electron.launch({
     env,
-    ...(target
-      ? { executablePath: path.resolve(target, "electron"), args: [] }
-      : { args: [path.resolve(".")] }),
+    ...(entry
+      ? { executablePath: entry, args: [], cwd: caller }
+      : target
+        ? { executablePath: path.resolve(target, "electron"), args: [] }
+        : { args: [path.resolve(".")] }),
   });
   const page = await app.firstWindow();
   const button = (name: string) =>
@@ -181,6 +194,11 @@ try {
     await page.getByLabel("Global 地址").inputValue(),
     env.UC_DESKTOP_CONNECT,
   );
+  if (entry) {
+    const prefs = await page.evaluate(() => window.desktop.preferences());
+    assert.ok(prefs.ok && prefs.data.runtime?.kind === "caller");
+    assert.ok(!prefs.data.active);
+  }
   await page.screenshot({ path: "release/attach.png" });
   await password.fill("intentionally-wrong");
   await button("连接 Global").click();
@@ -255,6 +273,10 @@ try {
   }
   await app.close();
   app = undefined;
+  if (entry) {
+    assert.deepEqual(await readdir(caller), []);
+    console.log("PASS ucagent desktop --connect used only the external Global");
+  }
   assert.equal(await identity(), original);
   console.log(
     "PASS: external Global survived disconnect, reattachment and closing Electron",
