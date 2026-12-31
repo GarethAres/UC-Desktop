@@ -4,19 +4,81 @@ UCAgent 的独立桌面客户端。打开项目后，在 Global 中描述验证�
 
 ## 使用
 
-首次从源码运行时，请先按[开发与验证](#开发与验证)安装依赖并构建。构建后在仓库根目录启动：
+首次从源码运行时，请先按[开发与验证](#开发与验证)安装依赖并构建。构建后从仓库根目录启动工作台。
 
 ```bash
-./start.sh
+./uc-desktop
 ```
 
-或解压 `release/UC-DeskTop-linux-x64.tar.gz`，运行其中的 `UC-DeskTop`。便携包内含 Electron，无需安装 Node.js；后端使用你已有的 UCAgent Python 环境。
+在 Ubuntu 24.04 amd64 上，管理员可用以下命令安装构建好的系统包。它将应用放在由 root 管理的 `/opt/uc-desktop`，添加桌面入口和 `/usr/bin/uc-desktop`。安装时为该路径的 Electron 加载 AppArmor 用户命名空间规则。其他程序的系统限制保持不变。
 
-第一次打开设置项目：
+```bash
+sudo apt install ./release/uc-desktop_0.3.0_amd64.deb
+uc-desktop
+```
+
+也可以解压 `release/UC-DeskTop-linux-x64.tar.gz`，直接运行其中的 `./uc-desktop`。便携包和 Ubuntu 包都带有 Electron、独立的 Python 3.12、指定版本的 UCAgent 及 Python 依赖。可直接选择项目。
+
+运行桌面窗口需要 Linux x64 图形会话和可用的 Chromium 沙箱。如果终端报告 `The SUID sandbox helper binary was found, but is not configured correctly`，请让管理员检查该 Electron 可执行文件的用户命名空间权限和系统沙箱配置。部分 Ubuntu 主机会通过 AppArmor 限制此权限。请勿关闭系统保护或给用户可写目录里的程序授予特权。仅通过 Paseo 体验界面时，可使用下方的浏览器预览。
+
+### Python 安装
+
+使用同一次构建的 `release/wheels/` 目录，任选一种方式。下面的命令适用于本地版本，无需将客户端发布到公共索引。pip 仍需要能获取 UCAgent 的第三方依赖。
+
+**已有 UCAgent 项目，选装界面。** 常规安装 UCAgent 不引入 Electron。安装 `UCAgent[desktop]` 时仅增加客户端。以下命令用生成的文件选择配套分支版本。如需保留当前开发源码，在 UCAgent 源码根目录改用 `python -m pip install --find-links /path/to/release/wheels -e '.[desktop]'`。
+
+```bash
+python -m pip install --find-links release/wheels -r release/wheels/desktop-extra.txt
+cd /path/to/project
+ucagent desktop
+```
+
+`ucagent desktop` 自动使用发起命令的 Python 和 UCAgent 打开当前项目，启动 Global 并连接。可以用 `--project DIR` 指定项目。已有自定义环境路径会保留，此次启动以命令环境为准。
+
+**直接安装 Desktop。** 建议在新的虚拟环境里运行，pip 会同时安装精确匹配的 UCAgent 和客户端。复用其他环境时，pip 可能会变更已安装的 UCAgent 版本。
+
+```bash
+python -m pip install --find-links release/wheels release/wheels/uc_desktop-0.3.0-py3-none-any.whl
+uc-desktop
+```
+
+### 启动方式
+
+```bash
+uc-desktop
+uc-desktop --project /path/to/project
+uc-desktop --connect localhost:8765
+uc-desktop --connect server-01
+ucagent desktop --connect user@server-01:8765
+```
+
+直接运行 `uc-desktop` 或点击应用图标时，先打开工作台，选择项目后才启动后端。在「管理项目与服务器」中可保存、修改或移除本地项目配置。服务器在成功连接后自动保存，移除记录不会删除项目文件或停止服务。最近使用列表最多保留八项，移出最近列表的项目仍保留独立配置。点本地项目可重新启动，点已有实例可填入地址并核对原管理根，每次都需重新输入密码。
+
+### 连接已有实例
+
+选择「连接已有实例」，输入地址和 Global 服务密码。可连接已启用带密码 CMD API、支持 Session 协议 1 和 `messages` 能力的 Global。连接面板会列出服务端缺少的可选能力。缺少 `workbench` 时仍可与 Global 对话，表单创建和待处理入口不可用。完整功能需要配套的 Global 及 Master，升级后请确认两者都运行了新版本。Web Master 和浏览器预览端口不能用于此连接。
+
+- 本机地址使用 `localhost:8765` 或 `127.0.0.1:8765`。
+- 服务器地址使用 SSH 主机别名或 `用户名@主机`。先在终端用 `ssh server-01` 验证主机密钥并配置免交互登录。客户端使用系统 OpenSSH 和 SSH 配置，严格校验已知主机。SSH 登录端口请写入 `~/.ssh/config`。
+- 地址中的端口为服务器上 Global 的 API 端口，省略时使用 8765。客户端只向服务器回环地址转发。关闭窗口或点「断开连接」会释放连接和本次隧道，服务器继续运行。
+
+若服务器还没有运行 Global，可在服务器的项目目录里启动。将示例路径换成只有本人可读、仅含一行随机密码的文件。不要将密码写入命令行。
+
+```bash
+ucagent global --root workspace --ui none --no-web-terminal \
+  --cmd-api --cmd-listen 127.0.0.1:8765 \
+  --cmd-password-file "$HOME/.config/ucagent/global-password"
+```
+
+项目、DUT 目录、配置、模型及工具均由该服务器管理。客户端不需要本地项目副本。SSH 进程异常退出时，桌面会在后续访问时最多重建隧道四次，核对原 Global 身份、管理根和协议。认证或身份变更时需要手动重连。恢复连接不会重新提交命令。
+
+### 启动本地项目
+
+`--project DIR` 优先使用此项目已保存的设置。若能确定 Python 环境，客户端会直接启动该项目，否则先打开配置页。也可以在工作台选择「本地项目」并填写以下内容。
 
 - **项目目录**：与 Global TUI 相同的项目根目录，里面包含待验证的 DUT 目录。
-- **Python 可执行文件**：安装了 UCAgent 依赖的 Python。本机可用本仓库内的 `UCAgent/.venv/bin/python`，程序会尝试自动填写。
-- **UCAgent 源码根目录**：使用内嵌的 `UCAgent` 仓库及其 `desktop` 分支。仅在 Python 环境已安装含配套 Session 接口的版本时留空。已保存过设置的用户请核对这两项路径。
+- **UCAgent 运行环境** 默认使用安装时配套的版本。从源码运行则检测 `UCAgent/.venv/bin/python`。切换到「自定义本地环境」可选择另一套装有相关依赖的 Python。
+- **UCAgent 源码根目录** 可选择包含 `ucagent/__init__.py` 的源码根目录。留空时使用所选 Python 中安装的版本。要切换运行环境，先关闭项目，再重新选择。
 - **配置文件**：可选，使用 UCAgent 原有配置加载规则；模型后端留空时也使用原配置。
 - **工具目录**：OpenCode、EDA 等命令所在目录，多个目录用冒号分隔。程序会填写存在的 `~/.opencode/bin` 和 `~/.local/bin`。子进程 PATH 包含选定 Python 的目录、此字段和继承的 PATH。
 
@@ -24,7 +86,7 @@ UCAgent 的独立桌面客户端。打开项目后，在 Global 中描述验证�
 
 > 请验证项目中 Adder 目录的 Adder，使用 toffee-ut:ut 工作流。
 
-DUT 名称、目录及工作流必须实际存在，并符合项目 Global 策略。桌面复用 Global 的任务发现和启动规则，不另建验证调度器。首次配置保存成功后，下次启动会自动打开这个项目。
+DUT 名称、目录及工作流必须实际存在，并符合项目 Global 策略。桌面复用 Global 的任务发现和启动规则，不另建验证调度器。成功连接后可在最近使用列表中找到此项目。
 
 ## 通过浏览器或 Paseo 体验
 
@@ -42,6 +104,9 @@ DUT 名称、目录及工作流必须实际存在，并符合项目 Global 策�
 
 ## 页面与操作
 
+- **查找任务** 侧栏支持按编号、名称、DUT 或工作流搜索，并按活动、待处理、已结束、Single 或 Super 筛选。Global 消息的关联任务可以跨页打开。右侧的 DUT 搜索限定新建任务可选的 DUT。
+- **提交保护** 创建任务时若响应丢失，重新打开「新建任务」可查询上次回执。相同内容重试沿用原编号。提交不同内容前，请先查看对应任务或在核对任务列表后明确清除记录。清除本地记录不会取消任务。桌面按连接目标和项目保存待确认编号与请求摘要，浏览器预览仅在服务连接存活期间保留。
+
 - **新建任务** 可直接选择 DUT、工作流、Single 或 Multi、启动配置及补充要求。默认复用兼容任务，也可明确勾选独立创建。需要上游产物的工作流请通过 Global 提交。
 - **Global**：提交自然语言需求，查看 Global 回复、任务状态及完成通知。停止当前 Global 回合不会取消已启动的 Super。
 - **Single** 支持查看执行状态、发送消息和操作当前工作流。
@@ -52,18 +117,18 @@ DUT 名称、目录及工作流必须实际存在，并符合项目 Global 策�
 - **文件**：在线工作区及活动 Sub 可只读浏览和预览文本，界面读取上限 2 MiB。
 
 - **工作流** 可展开阶段并查看产物和变更。点击在线文件预览当前内容。已删除文件仅显示状态。
-- **验证结果** 展示当前执行已验收的产物。ToffeeUT 主工作流有唯一的 `docs/delivery-summary.json` 时，展示用例统计、覆盖率、失败详情及报告。任务验收和 DUT 结论分别显示。验收产物预览上限 1 MiB，截断的摘要不参与统计。
+- **验证结果** 展示该次执行的已验收产物。安装了结果扩展的工作流还可显示指标、百分比及报告链接。ToffeeUT 主工作流有唯一的 `docs/delivery-summary.json` 时，展示用例统计、覆盖率、失败详情及报告。任务验收和 DUT 结论分别显示。验收产物预览上限 1 MiB，截断的摘要不参与统计。
 - **执行历史** 按执行和 Sub 尝试分页。历史页只读，需要操作时请从左栏打开当前任务。
 
-切换时缓存最近六个任务页面的草稿、输出与滚动位置。关闭窗口或关闭项目会请求本窗口启动的 Global 安全收尾。Master 托管的工作流仍可继续运行。要终止任务，请在任务页明确结束执行。真正退出后，下次启动恢复的是后端保留的项目状态，未提交草稿不落盘。
+桌面窗口重载后恢复主进程持有的连接、选中的任务和该连接内的近期操作回执。操作回执受后端保留窗口限制，退出后不保存命令和输出。切换时缓存最近六个任务页面的草稿、输出与滚动位置。关闭本地项目会请求本窗口启动的 Global 安全收尾。关闭外部连接只断开客户端。Master 托管的工作流仍可继续运行。要终止任务，请在任务页明确结束执行。真正退出后，下次启动恢复的是后端保留的项目状态，未提交草稿不落盘。
 
 ## 历史和当前边界
 
 Global 恢复队列及最近 20 个已结束回合的有限回复记录。消息按任务、执行和 Sub 尝试隔离。已结束任务展示保存的快照、事件和可用的文本日志尾部。缺少记录时会明确提示。
 
-当前一个窗口打开一个项目，支持本机 Linux x64。支持 Global 管理的 Single 任务。没有独立的 Single 启动入口、已有 Web/Master 地址连接入口、远程部署、文件编辑器或内嵌波形工具。便携包不包含 Python、UCAgent、模型或 EDA 工具；必须搭配含 Global 桌面接口的本次 UCAgent 版本。
+当前支持 Linux x64，一个窗口连接一个 Global。支持从 Global 管理 Single 和 Multi。远程连接要求服务器已经启动 Global，客户端不负责远程部署。安装包不提供模型账号或 EDA 工具。
 
-模型密钥继续由 UCAgent 配置管理。桌面只保存项目路径、工具目录和后端名称等设置；私有本机 API 随机密码不进入偏好文件或进程命令行。窗口启用 Electron 沙箱和上下文隔离。
+模型密钥继续由 UCAgent 配置管理。桌面保存项目路径、工具目录、后端名称、实例地址和管理根等非密信息。服务密码不进入偏好文件或进程命令行。窗口启用 Electron 沙箱和上下文隔离。
 
 ## 开发与验证
 
@@ -75,7 +140,7 @@ Global 恢复队列及最近 20 个已结束回合的有限回复记录。消息
 git clone --branch desktop https://github.com/XS-MLVP/UCAgent.git UCAgent
 ```
 
-本次工作台已使用 UCAgent 的 `454ada92` 验证。首次安装 Python 依赖时运行以下命令。
+`ucagent desktop` 需要包含环境绑定入口的 UCAgent 和可执行的 `uc-desktop`。开发时可将本仓库根目录加入 PATH。首次安装 Python 依赖时运行以下命令。
 
 ```bash
 cd UCAgent
@@ -95,12 +160,21 @@ pnpm start
 
 ```bash
 pnpm test
+pnpm test:resilience
 pnpm test:integration
 pnpm test:desktop
 pnpm test:browser
+pnpm test:attach
+pnpm test:attach --ssh
+uv python install 3.12
 pnpm package
+pnpm test:install
+# Ubuntu amd64 系统包需要 dpkg-deb，构建不会安装或加载策略
+pnpm package:deb
 UC_DESKTOP_PACKAGED=release/UC-DeskTop-linux-x64 pnpm test:desktop
 ```
+
+打包需要 uv 管理的 CPython 3.12 和配套的 UCAgent Git 工作树。`pnpm package` 在临时目录中构建 UCAgent，使用包含未提交修改的源码标识锁定完整版本。`release/wheels/` 中包含 UCAgent、`uc-desktop-client`、`uc-desktop` 三个 wheel，以及选装所需的 `desktop-extra.txt`。分发 Python 安装包时请一起提供该目录。
 
 集成与窗口测试默认使用内嵌的 UCAgent；可设置 `UCAGENT_SOURCE` 和 `UCAGENT_PYTHON`。它们创建临时项目，启动真实 Global/Master/Single/Super/Sub，只将模型决策替换为确定性测试后端；会写实际文件、执行 Checker 和审核门禁，不调用付费模型，不跑 DUT 仿真。窗口测试会打开和关闭测试窗口，请让它自行完成。
 

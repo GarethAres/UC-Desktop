@@ -1,0 +1,41 @@
+#!/bin/sh
+# Keep application options out of Electron's Chromium switches.
+set -eu
+unset UC_DESKTOP_PROJECT UC_DESKTOP_CONNECT
+usage() {
+  printf '%s\n' 'Usage: uc-desktop [--project DIR | --connect HOST[:PORT]]' \
+    '  --project DIR       Open a project with the selected UCAgent runtime.' \
+    '  --connect HOST      Attach to an existing Global. Use localhost or an SSH host alias.' \
+    '                      The default Global API port is 8765. Enter its password in the window.'
+}
+case "$#" in
+  0) ;;
+  1) case "$1" in -h|--help) usage; exit 0;; *) usage >&2; exit 2;; esac ;;
+  2)
+    [ -n "$2" ] || { usage >&2; exit 2; }
+    case "$1" in
+      --project)
+        UC_DESKTOP_PROJECT=$(realpath -e -- "$2") || exit 2
+        [ -d "$UC_DESKTOP_PROJECT" ] || { usage >&2; exit 2; }
+        export UC_DESKTOP_PROJECT ;;
+      --connect) export UC_DESKTOP_CONNECT="$2" ;;
+      *) usage >&2; exit 2 ;;
+    esac ;;
+  *) usage >&2; exit 2 ;;
+esac
+root=$(dirname -- "$(readlink -f -- "$0")")
+# On restricted Ubuntu hosts only the system package has an executable-specific profile.
+if [ "$root" != /opt/uc-desktop ] &&
+   [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] &&
+   [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ] &&
+   command -v unshare >/dev/null && ! unshare --user --map-root-user true 2>/dev/null; then
+  printf '%s\n' '当前主机限制用户命名空间。若 Electron 沙箱启动失败，请安装 UC-Desktop 的 Ubuntu .deb 包，详见 README。' >&2
+fi
+if [ -x "$root/electron" ]; then
+  exec "$root/electron"
+fi
+if [ ! -f "$root/dist/main/index.cjs" ] || [ ! -x "$root/node_modules/electron/dist/electron" ]; then
+  printf '%s\n' '请先按 README 安装 Electron 并运行 pnpm build。' >&2
+  exit 1
+fi
+exec "$root/node_modules/electron/dist/electron" "$root"

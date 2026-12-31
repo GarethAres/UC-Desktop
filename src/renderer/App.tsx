@@ -14,6 +14,9 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type {
   AgentSnapshot,
+  AttachSettings,
+  Endpoint,
+  Recent,
   Connection,
   Counts,
   EventPage,
@@ -22,10 +25,12 @@ import type {
   InboxMessage,
   PageTarget,
   ProjectSettings,
+  LocalRuntime,
   Request,
   TaskPage,
 } from "../shared/types";
 import { appendPage, type Transcript } from "./events";
+import { featureLabels } from "../shared/features";
 import { refreshTasks } from "./taskTree";
 import {
   empty,
@@ -51,6 +56,47 @@ export function App() {
       config: "",
       toolPath: "",
     });
+  const [runtime, setRuntime] = useState<LocalRuntime>();
+  const ready = Boolean(
+    settings.project && (settings.useDefault ? runtime : settings.python),
+  );
+  const [endpoint, setEndpoint] = useState<Endpoint | null>(null);
+  const [recent, setRecent] = useState<Recent[]>([]);
+  const [saved, setSaved] = useState<Recent[]>([]);
+  const [managing, setManaging] = useState(false);
+  const [taskSearch, setTaskSearch] = useState("");
+  const [filter, setFilter] = useState("");
+  const [query, setQuery] = useState("");
+  const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
+  const [dutSearch, setDutSearch] = useState("");
+  const background = useRef(false);
+  const has = (name: string) =>
+    connection?.capabilities.includes(name) === true;
+  async function manageEntry(item: Recent, remove = false) {
+    if (
+      remove &&
+      !window.confirm("从工作台移除此记录？项目文件和服务不受影响。")
+    )
+      return;
+    setLaunching(true);
+    try {
+      const p = await unwrap(window.desktop.manage({ item, remove }));
+      setSaved(p.saved ?? []);
+      setRecent(p.recent ?? []);
+      setError("");
+      if (remove) {
+        if ("project" in item && settings.project === item.project)
+          setSettings(p.project ?? p.defaults);
+        if ("target" in item && endpoint?.target === item.target)
+          setEndpoint({ target: "", workspace: "" });
+      }
+      setManaging(true);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLaunching(false);
+    }
+  }
   const [setup, setSetup] = useState(false),
     [launching, setLaunching] = useState(false),
     [closing, setClosing] = useState(false),
@@ -77,17 +123,36 @@ export function App() {
   const viewport = useRef<HTMLDivElement>(null),
     globalScroll = useRef(0),
     follow = useRef(true);
-  const taskPageRef = useRef({ after: "", before: "" });
-  taskPageRef.current = { after: pageAfter, before: pageBefore };
+  background.current = !!selected.taskId;
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setQuery(taskSearch.trim());
+      setPageAfter("");
+      setPageBefore("");
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [taskSearch]);
   const active = useRef<string | undefined>(undefined);
   const request = <T,>(r: Omit<Request, "connectionId">) =>
     unwrap(window.desktop.request<T>({ ...r, connectionId: connection!.id }));
-  async function launch(value: ProjectSettings) {
+  async function launch(value: ProjectSettings | AttachSettings) {
     setLaunching(true);
     setError("");
     setLaunchLog("");
     try {
-      const c = await unwrap(window.desktop.launch(value));
+      const c = await unwrap(
+        "target" in value
+          ? window.desktop.attach(value)
+          : window.desktop.launch(value),
+      );
+      setManaging(false);
+      setEndpoint(c.attached ?? null);
+      setFilter("");
+      setQuery("");
+      setTaskSearch("");
+      setDutSearch("");
+      setSyncErrors({});
+      setGlobalOnline(true);
       active.current = c.id;
       setDraft("");
       setSending(false);
@@ -120,10 +185,52 @@ export function App() {
   useEffect(() => {
     void unwrap(window.desktop.preferences())
       .then((p) => {
-        const value = p.project ?? p.defaults;
+        setRuntime(p.runtime);
+        const value = p.activeProject ?? p.project ?? p.defaults;
         setSettings(value);
-        if (p.project) void launch(value);
-        else setSetup(true);
+        setRecent(p.recent ?? []);
+        setSaved(p.saved ?? []);
+        if (p.active) {
+          active.current = p.active.id;
+          setEndpoint(p.active.attached ?? null);
+          setConnection(p.active);
+          const selection = sessionStorage.getItem("selection:" + p.active.id);
+          if (selection) setSelected(JSON.parse(selection));
+          return;
+        }
+        if (preview && p.project) {
+          void launch(p.project);
+          return;
+        }
+        if (p.initial && "target" in p.initial) {
+          setEndpoint({ target: p.initial.target, workspace: "" });
+        } else if (p.initial) {
+          const path = p.initial.project;
+          const known = p.saved?.find(
+            (item) => "project" in item && item.project === path,
+          );
+          const profile =
+            known && "project" in known
+              ? known
+              : p.project?.project === path
+                ? p.project
+                : { ...p.defaults, project: path };
+          const local =
+            p.runtime?.kind === "caller"
+              ? {
+                  ...profile,
+                  python: "",
+                  source: "",
+                  useDefault: true as const,
+                }
+              : profile;
+          setSettings(local);
+          if (local.python || local.useDefault) {
+            void launch(local);
+            return;
+          }
+        }
+        setSetup(true);
       })
       .catch((e) => {
         setError(e.message);
@@ -131,68 +238,139 @@ export function App() {
       });
   }, []);
   useEffect(() => {
-    if (!launching) return;
+    if (!launching || endpoint) return;
     const timer = setInterval(() => {
       void unwrap(window.desktop.launchLog())
         .then((r) => setLaunchLog(strip(r.text)))
         .catch((e) => setError(e.message));
     }, 700);
     return () => clearInterval(timer);
-  }, [launching]);
-  useEffect(() => {
-    if (!connection) return;
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    let last: TaskPage | undefined;
-    let location = "";
-    async function poll() {
+  }, [launching, endpoint]);
+  // Each resource recovers separately. Only the authenticated identity poll decides connectivity.
+  function watch<T>(
+    key: string,
+    read: () => Promise<T>,
+    apply: (v: T) => void,
+    period: number,
+    conversation = false,
+  ) {
+    let stale = false,
+      timer: ReturnType<typeof setTimeout>,
+      failures = 0;
+    function report(message: string) {
+      setSyncErrors((prev) =>
+        prev[key] === message ? prev : { ...prev, [key]: message },
+      );
+    }
+    async function tick() {
       try {
-        const selection = taskPageRef.current;
-        const key = JSON.stringify(selection);
-        const [state, stats, inbox, page] = await Promise.all([
-          request<GlobalState>({ action: "global" }),
-          request<Counts>({ action: "counts" }),
-          request<Inbox>({ action: "messages" }),
-          refreshTasks(request, selection, key === location ? last : undefined),
-        ]);
-        if (disposed) return;
-        setGlobal(state);
-        setGlobalOnline(true);
-        setCounts(stats);
-        setLatest(inbox);
-        if (key === JSON.stringify(taskPageRef.current)) {
-          last = page;
-          location = key;
-          setTasks(page);
-        }
-        for (let i = 0; i < 4; i++) {
-          const tr = globalTranscript.current;
-          const ev = await request<EventPage>({
-            action: "events",
-            channel: "message",
-            after: tr.cursor ?? 0,
-            generation: tr.generation,
-          });
-          if (disposed) return;
-          globalTranscript.current = appendPage(tr, ev);
-          if (!ev.has_more) break;
-        }
-        setGlobalEvents(globalTranscript.current);
+        const value = await read();
+        if (stale) return;
+        apply(value);
+        failures = 0;
+        report("");
       } catch (e) {
-        if (!disposed) {
-          setGlobalOnline(false);
-          setError((e as Error).message);
+        if (!stale) {
+          failures++;
+          if (key === "连接") setGlobalOnline(false);
+          report((e as Error).message);
         }
       } finally {
-        if (!disposed) timer = setTimeout(poll, 1300);
+        if (!stale)
+          timer = setTimeout(
+            tick,
+            Math.min(
+              30000,
+              period *
+                Math.max(
+                  document.hidden
+                    ? 4
+                    : conversation && background.current
+                      ? 3
+                      : 1,
+                  2 ** Math.min(failures, 3),
+                ),
+            ),
+          );
       }
     }
-    void poll();
+    void tick();
     return () => {
-      disposed = true;
+      stale = true;
       clearTimeout(timer);
     };
+  }
+  useEffect(() => {
+    if (!connection) return;
+    const stop = [
+      watch(
+        "连接",
+        async () => {
+          const state = await request<GlobalState>({ action: "global" });
+          if (state.instance !== "ready") throw new Error("Global 尚未就绪");
+          return state;
+        },
+        (state) => {
+          setGlobal(state);
+          setGlobalOnline(true);
+        },
+        2000,
+      ),
+      watch(
+        "统计",
+        () => request<Counts>({ action: "counts" }),
+        setCounts,
+        4000,
+      ),
+      watch(
+        "消息",
+        () => request<Inbox>({ action: "messages" }),
+        setLatest,
+        1600,
+        true,
+      ),
+      watch(
+        "输出",
+        async () => {
+          let tr = globalTranscript.current;
+          for (let i = 0; i < 4 && connection.id === active.current; i++) {
+            const ev = await request<EventPage>({
+              action: "events",
+              channel: "message",
+              after: tr.cursor ?? 0,
+              generation: tr.generation,
+            });
+            tr = appendPage(tr, ev);
+            if (!ev.has_more) break;
+          }
+          return tr;
+        },
+        (tr) => {
+          globalTranscript.current = tr;
+          setGlobalEvents(tr);
+        },
+        1600,
+        true,
+      ),
+    ];
+    return () => stop.forEach((f) => f());
   }, [connection]);
+  useEffect(() => {
+    if (!connection) return;
+    let previous: TaskPage | undefined;
+    setTasks(null);
+    const selection = { after: pageAfter, before: pageBefore, query, filter };
+    const delta = has("task_changes") && !query && !filter;
+    return watch(
+      "任务",
+      () => refreshTasks(request, selection, delta ? previous : undefined),
+      (page) => {
+        previous = page;
+        setTasks(page);
+      },
+      delta ? 1800 : 4000,
+    );
+  }, [connection, pageAfter, pageBefore, query, filter]);
   useEffect(() => {
     if (!selected.taskId && viewport.current && follow.current)
       viewport.current.scrollTop = viewport.current.scrollHeight;
@@ -205,6 +383,13 @@ export function App() {
       setChildren([]);
     if (!selected.taskId && viewport.current)
       globalScroll.current = viewport.current.scrollTop;
+    if (connection && !preview) {
+      const { openIssue, ...position } = target;
+      sessionStorage.setItem(
+        "selection:" + connection.id,
+        JSON.stringify(position),
+      );
+    }
     setSelected(target);
     setInboxOpen(false);
     panels.collapse();
@@ -254,11 +439,15 @@ export function App() {
   }
   async function closeProject() {
     if (!connection) return;
-    if (!window.confirm("关闭当前 Global？Master 托管的任务可继续运行。"))
+    if (
+      !connection.attached &&
+      !window.confirm("关闭当前 Global？Master 托管的任务可继续运行。")
+    )
       return;
     setClosing(true);
     try {
       await unwrap(window.desktop.stop(connection.id));
+      sessionStorage.removeItem("selection:" + connection.id);
       active.current = undefined;
       setDraft("");
       setLatest(undefined);
@@ -271,7 +460,13 @@ export function App() {
       setGlobal(null);
       setTasks(null);
       setSelected({});
+      setError("");
+      setLaunchLog("");
       setSetup(true);
+      const prefs = await unwrap(window.desktop.preferences());
+      setRecent(prefs.recent ?? []);
+      setSaved(prefs.saved ?? []);
+      setSyncErrors({});
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -304,6 +499,26 @@ export function App() {
       setError((e as Error).message);
     }
   }
+  const [relatedTasks, setRelatedTasks] = useState<AgentSnapshot[]>([]);
+  const messageKeys = JSON.stringify(
+    [...new Set(turns?.map((m) => m.request_id).filter(Boolean))].slice(-20),
+  );
+  useEffect(() => {
+    setRelatedTasks([]);
+    setSyncErrors((old) => (old.关联任务 ? { ...old, 关联任务: "" } : old));
+    if (!connection || !has("related_tasks") || messageKeys === "[]") return;
+    return watch(
+      "关联任务",
+      () =>
+        request<AgentSnapshot[]>({
+          action: "related",
+          requestIds: JSON.parse(messageKeys),
+        }),
+      setRelatedTasks,
+      5000,
+      true,
+    );
+  }, [connection, messageKeys]);
   const selectedKey =
     streamKey(selected) + (selected.historical ? ":history" : "");
 
@@ -315,9 +530,23 @@ export function App() {
     request,
     inboxOpen,
     counts?.waiting_human,
+    dutSearch,
   );
-  const project =
-    connection?.project.split("/").filter(Boolean).at(-1) || "选择项目";
+  const basename = connection?.project.split("/").filter(Boolean).at(-1);
+  const project = connection?.attached
+    ? connection.attached.target + " · " + (basename || "/")
+    : basename || "选择项目";
+  function selectRecent(item: Recent) {
+    setLaunchLog("");
+    setError("");
+    setManaging(false);
+    if ("target" in item) setEndpoint(item);
+    else {
+      setEndpoint(null);
+      setSettings(item);
+      void launch(item);
+    }
+  }
   const create = (index = 0) => {
     panels.collapse();
     setCreating(index);
@@ -335,20 +564,22 @@ export function App() {
         <small>{t.recovery?.issue?.next_action}</small>
         <div className="row wrap">
           {t.orchestrated &&
-            t.recovery?.actions?.map((a) => (
-              <button
-                key={a}
-                className="btn primary"
-                onClick={() =>
-                  navigate({
-                    ...targetOf(t),
-                    openIssue: { kind: a, id: t.recovery!.issue!.id },
-                  })
-                }
-              >
-                {recoveryLabel(a)}
-              </button>
-            ))}
+            t.recovery?.actions
+              ?.filter((a) => a !== "review" || has("review"))
+              .map((a) => (
+                <button
+                  key={a}
+                  className="btn primary"
+                  onClick={() =>
+                    navigate({
+                      ...targetOf(t),
+                      openIssue: { kind: a, id: t.recovery!.issue!.id },
+                    })
+                  }
+                >
+                  {recoveryLabel(a)}
+                </button>
+              ))}
           <button className="btn" onClick={() => navigate(targetOf(t))}>
             查看任务
           </button>
@@ -380,7 +611,11 @@ export function App() {
       <Section
         title="待处理事项"
         extra={
-          <button className="link compact" onClick={showInbox}>
+          <button
+            className="link compact"
+            disabled={!has("workbench")}
+            onClick={showInbox}
+          >
             查看全部 <Icon name="right" size={12} />
           </button>
         }
@@ -403,7 +638,11 @@ export function App() {
         ))}
         {!issues.length && !issueError && (
           <small>
-            {counts?.waiting_human ? "正在同步…" : "暂无待处理事项"}
+            {!has("workbench")
+              ? "工作台扩展未启用"
+              : !counts || counts.waiting_human
+                ? "正在同步…"
+                : "暂无待处理事项"}
           </small>
         )}
       </Section>
@@ -415,6 +654,16 @@ export function App() {
           </button>
         }
       >
+        {has("workbench") && (
+          <input
+            className="resource-search"
+            aria-label="搜索 DUT"
+            placeholder="按名称搜索 DUT"
+            maxLength={128}
+            value={dutSearch}
+            onChange={(e) => setDutSearch(e.target.value)}
+          />
+        )}
         {problem && <p className="red">{problem}</p>}
         {catalog?.duts.map((d, i) => (
           <button
@@ -429,7 +678,7 @@ export function App() {
           </button>
         ))}
         {catalog?.truncated && (
-          <small>仅展示部分 DUT，可在 Global 中按名称查询。</small>
+          <small>扫描结果已截断，请细化搜索或通过 Global 指定路径。</small>
         )}
         {catalog && !catalog.duts.length && <small>未发现 DUT</small>}
       </Section>
@@ -474,7 +723,7 @@ export function App() {
             Global
           </button>
           <button
-            disabled={!connection}
+            disabled={!has("workbench")}
             className={"nav " + (inboxOpen ? "on" : "")}
             onClick={showInbox}
           >
@@ -486,16 +735,43 @@ export function App() {
           </button>
         </nav>
         <div className="section between">
-          <span>工作流任务　{counts?.active ?? 0} 活动</span>
+          <span>工作流任务　{counts?.active ?? "—"} 活动</span>
           <button
             className="icon"
             title="新建验证任务"
-            disabled={!catalog}
+            disabled={!catalog || !globalOnline}
             onClick={() => create()}
           >
             <Icon name="plus" />
           </button>
         </div>
+        {has("task_search") && (
+          <div className="task-filters">
+            <input
+              placeholder="任务、DUT 或工作流"
+              aria-label="搜索任务"
+              value={taskSearch}
+              maxLength={128}
+              onChange={(e) => setTaskSearch(e.target.value)}
+            />
+            <select
+              aria-label="任务筛选"
+              value={filter}
+              onChange={(e) => {
+                setFilter(e.target.value);
+                setPageBefore("");
+                setPageAfter("");
+              }}
+            >
+              <option value="">全部</option>
+              <option value="active">活动</option>
+              <option value="waiting_human">待处理</option>
+              <option value="ended">已结束</option>
+              <option value="single">Single</option>
+              <option value="super">Super</option>
+            </select>
+          </div>
+        )}
         <div className="tasks grow scroll">
           {tasks?.agents.map((t) => (
             <div key={t.task_id}>
@@ -555,7 +831,9 @@ export function App() {
           ))}
           {tasks && !tasks.agents.length && (
             <div className="note">
-              在 Global 中描述需求，或点击 + 新建验证任务。
+              {query || filter
+                ? "本页没有匹配任务"
+                : "在 Global 中描述需求，或点击 + 新建验证任务。"}
             </div>
           )}
           {tasks && (tasks.has_previous || tasks.has_more) && (
@@ -589,13 +867,28 @@ export function App() {
           {connection && (
             <button className="nav" disabled={closing} onClick={closeProject}>
               <Icon name="x" />
-              {closing ? "正在安全收尾…" : "关闭项目"}
+              {closing
+                ? "正在断开…"
+                : connection.attached
+                  ? "断开连接"
+                  : "关闭项目"}
             </button>
           )}
         </div>
       </aside>
       <main>
         <ErrorBanner error={error} clear={() => setError("")} />
+        {connection && Object.entries(syncErrors).some(([, v]) => v) && (
+          <div className="sync-warning" role="status">
+            {Object.entries(syncErrors)
+              .filter(([, v]) => v)
+              .map(([k, v]) => (
+                <div key={k}>
+                  {k} · {v}
+                </div>
+              ))}
+          </div>
+        )}
         {selected.taskId && connection ? (
           <AgentPage
             key={selectedKey}
@@ -620,7 +913,7 @@ export function App() {
             actions={
               <button
                 className="btn"
-                disabled={!catalog}
+                disabled={!catalog || !globalOnline}
                 onClick={() => create()}
               >
                 <Icon name="plus" size={15} />
@@ -656,7 +949,7 @@ export function App() {
                   {issueList}
                   {!issues.length && !issueError && (
                     <p className="note">
-                      {counts?.waiting_human
+                      {!counts || counts.waiting_human
                         ? "正在同步…"
                         : "暂无需要处理的任务"}
                     </p>
@@ -691,7 +984,7 @@ export function App() {
                         <div className="row wrap">
                           <button
                             className="btn"
-                            disabled={!catalog}
+                            disabled={!catalog || !globalOnline}
                             onClick={() => create()}
                           >
                             验证一个 DUT <Icon name="arrow" size={14} />
@@ -750,10 +1043,17 @@ export function App() {
                               e.source !== "user" &&
                               e.kind !== "input",
                           );
-                          const related = tasks?.agents.filter(
-                            (t) =>
-                              t.request_id === m.request_id && m.request_id,
-                          );
+                          const related = [
+                            ...new Map(
+                              [...relatedTasks, ...(tasks?.agents ?? [])]
+                                .filter(
+                                  (t) =>
+                                    t.request_id === m.request_id &&
+                                    m.request_id,
+                                )
+                                .map((t) => [t.task_id, t]),
+                            ).values(),
+                          ];
                           return (
                             <section className="turn" key={m.id}>
                               <article
@@ -812,10 +1112,13 @@ export function App() {
                 </div>
                 <div className="composer-wrap">
                   <div className="row chips">
-                    <button disabled={!catalog} onClick={() => create()}>
+                    <button
+                      disabled={!catalog || !globalOnline}
+                      onClick={() => create()}
+                    >
                       启动验证 <Icon name="arrow" size={12} />
                     </button>
-                    <button onClick={showInbox}>
+                    <button disabled={!has("workbench")} onClick={showInbox}>
                       处理待办 <Icon name="arrow" size={12} />
                     </button>
                     {!!global?.inbox.queued && (
@@ -849,6 +1152,7 @@ export function App() {
       {creating !== null && catalog && connection && (
         <NewTask
           catalog={catalog}
+          connection={connection}
           request={request}
           initial={creating}
           navigate={navigate}
@@ -859,17 +1163,30 @@ export function App() {
       {setup && (
         <div className="modal-backdrop">
           <section
-            className="settings-modal stack"
+            className={
+              "settings-modal stack" +
+              (!preview && !connection ? " connect-modal" : "")
+            }
             role="dialog"
             aria-label="项目设置"
           >
             <header>
               <div>
-                <h2>{connection ? "项目设置" : "打开项目，进入 Global"}</h2>
+                <h2>
+                  {connection
+                    ? "项目设置"
+                    : preview
+                      ? "打开项目，进入 Global"
+                      : "打开工作台"}
+                </h2>
                 <p>
                   {preview
                     ? "预览项目由服务器启动参数指定。"
-                    : "配置一次，下次启动会自动打开此项目。"}
+                    : connection
+                      ? connection.attached
+                        ? "已连接到外部 Global，断开连接后服务继续运行。"
+                        : "此 Global 由本窗口启动。"
+                      : "在本机启动 Global，或连接已经运行的实例。"}
                 </p>
               </div>
               {connection && (
@@ -878,61 +1195,304 @@ export function App() {
                 </button>
               )}
             </header>
-            {(
-              [
-                ["project", "项目目录"],
-                ["python", "Python 可执行文件"],
-                ["source", "UCAgent 源码根目录"],
-                ["config", "配置文件（可选）"],
-              ] as const
-            ).map(([key, title]) => (
-              <label key={key}>
-                {title}
-                <div className="path-input">
-                  <input
-                    aria-label={title}
-                    value={settings[key]}
-                    disabled={preview || launching || !!connection}
-                    onChange={(e) =>
-                      setSettings({ ...settings, [key]: e.target.value })
-                    }
-                  />
+            {connection && (
+              <small className="connection-root">
+                UCAgent {connection.version} · Session {connection.protocol}
+                {Object.keys(featureLabels).some((k) => !has(k)) && (
+                  <p>
+                    此版本未提供 ·{" "}
+                    {Object.entries(featureLabels)
+                      .filter(([k]) => !has(k))
+                      .map(([, label]) => label)
+                      .join("、")}
+                  </p>
+                )}
+              </small>
+            )}
+            {!preview && !connection && (
+              <>
+                <div className="between">
+                  <small>
+                    {managing ? "已保存的项目与服务器" : "最近使用"}
+                  </small>
                   <button
-                    disabled={preview || launching || !!connection}
-                    onClick={() => void choose(key)}
+                    className="link compact"
+                    disabled={launching}
+                    onClick={() => setManaging(!managing)}
                   >
-                    选择
+                    {managing ? "返回最近使用" : "管理项目与服务器"}
                   </button>
                 </div>
-              </label>
-            ))}
-            <label>
-              模型后端（留空使用 UCAgent 配置）
-              <input
-                value={settings.backend}
-                disabled={preview || launching || !!connection}
-                onChange={(e) =>
-                  setSettings({ ...settings, backend: e.target.value })
-                }
-                placeholder="例如 opencode"
-              />
-            </label>
-            <label>
-              工具目录（可选，多个目录用冒号分隔）
-              <input
-                value={settings.toolPath}
-                disabled={preview || launching || !!connection}
-                onChange={(e) =>
-                  setSettings({ ...settings, toolPath: e.target.value })
-                }
-                placeholder="例如 /home/user/.opencode/bin"
-              />
-            </label>
-            <p className="subtle">
-              使用现有 UCAgent
-              模型和工具环境。源码目录可在已安装包时留空；项目目录对应 TUI 的
-              Global 项目。
-            </p>
+                {managing && (
+                  <div className="saved-list">
+                    {!saved.length && (
+                      <small>
+                        可保存本地项目配置。服务器在成功连接后自动保存。
+                      </small>
+                    )}
+                    {saved.map((item, i) => (
+                      <div className="row" key={i}>
+                        <button
+                          className="grow"
+                          disabled={launching}
+                          title={
+                            "project" in item ? item.project : item.workspace
+                          }
+                          onClick={() => {
+                            setError("");
+                            setLaunchLog("");
+                            setManaging(false);
+                            if ("target" in item) setEndpoint(item);
+                            else {
+                              setEndpoint(null);
+                              setSettings(item);
+                            }
+                          }}
+                        >
+                          {"project" in item
+                            ? "本机 · " + item.project
+                            : item.target + " · " + item.workspace}
+                        </button>
+                        <button
+                          disabled={launching}
+                          onClick={() => void manageEntry(item, true)}
+                        >
+                          移除
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!managing && !!recent.length && (
+                  <div className="recent-projects">
+                    <div>
+                      {recent.map((item, i) => {
+                        const external = "target" in item;
+                        const root = external ? item.workspace : item.project;
+                        return (
+                          <button
+                            type="button"
+                            key={i}
+                            disabled={launching}
+                            title={root}
+                            onClick={() => selectRecent(item)}
+                          >
+                            <Icon
+                              name={external ? "arrow" : "folder"}
+                              size={16}
+                            />
+                            <span>
+                              <b>
+                                {external
+                                  ? item.target
+                                  : root.split("/").filter(Boolean).at(-1) ||
+                                    "/"}
+                              </b>
+                              <small>{root}</small>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="connection-tabs">
+                  {["本地项目", "连接已有实例"].map((name, index) => (
+                    <button
+                      type="button"
+                      key={name}
+                      aria-pressed={!!endpoint === !!index}
+                      disabled={launching}
+                      onClick={() => {
+                        if (!!index === !!endpoint) return;
+                        setEndpoint(
+                          index ? { target: "", workspace: "" } : null,
+                        );
+                        setError("");
+                        setLaunchLog("");
+                      }}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {endpoint ? (
+              <form
+                key={JSON.stringify(endpoint)}
+                id="attach-global"
+                className="stack"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (launching || connection) return;
+                  const data = new FormData(e.currentTarget);
+                  const target = String(data.get("target")).trim();
+                  const workspace =
+                    target === endpoint.target ? endpoint.workspace : "";
+                  void launch({
+                    target,
+                    workspace,
+                    password: String(data.get("password")),
+                  });
+                  e.currentTarget.reset();
+                  setEndpoint({ target, workspace });
+                }}
+              >
+                <label>
+                  Global 地址
+                  <input
+                    name="target"
+                    defaultValue={endpoint.target}
+                    disabled={launching || !!connection}
+                    placeholder="127.0.0.1:8765 或 user@server:8765"
+                    required
+                    autoComplete="off"
+                  />
+                </label>
+                {endpoint.workspace && (
+                  <small className="connection-root">
+                    管理根 · {endpoint.workspace}
+                  </small>
+                )}
+                {!connection && (
+                  <>
+                    <label>
+                      Global 服务密码
+                      <input
+                        name="password"
+                        type="password"
+                        autoComplete="off"
+                        disabled={launching}
+                        required
+                        placeholder="仅用于本次连接"
+                      />
+                    </label>
+                    <p className="subtle">
+                      本机使用 localhost 或 127.0.0.1。其他主机通过 SSH
+                      连接，请先在终端验证主机密钥并配置免交互登录。端口为
+                      Global 服务端口，默认 8765。
+                    </p>
+                  </>
+                )}
+              </form>
+            ) : (
+              <>
+                {!preview && (runtime || settings.useDefault) && (
+                  <>
+                    <label>
+                      UCAgent 运行环境
+                      <select
+                        aria-label="UCAgent 运行环境"
+                        value={settings.useDefault ? "default" : "custom"}
+                        disabled={launching || !!connection}
+                        onChange={(e) => {
+                          const { useDefault, ...profile } = settings;
+                          setSettings(
+                            e.target.value === "default"
+                              ? {
+                                  ...profile,
+                                  useDefault: true,
+                                  python: "",
+                                  source: "",
+                                }
+                              : {
+                                  ...profile,
+                                  python: runtime?.python ?? "",
+                                  source:
+                                    runtime?.kind === "development"
+                                      ? runtime.source
+                                      : "",
+                                },
+                          );
+                        }}
+                      >
+                        <option value="default" disabled={!runtime}>
+                          {runtime
+                            ? {
+                                caller: "当前 UCAgent 环境",
+                                bundled: "配套 UCAgent 环境",
+                                installed: "已安装的 UCAgent 环境",
+                                development: "本仓库开发环境",
+                              }[runtime.kind]
+                            : "默认环境不可用"}{" "}
+                          {runtime?.version}
+                        </option>
+                        <option value="custom">自定义本地环境</option>
+                      </select>
+                    </label>
+                    {settings.useDefault && runtime && (
+                      <small className="connection-root">
+                        {runtime.python}
+                        <br />
+                        {runtime.source}
+                      </small>
+                    )}
+                  </>
+                )}
+                {(
+                  [
+                    ["project", "项目目录"],
+                    ["python", "Python 可执行文件"],
+                    ["source", "UCAgent 源码根目录"],
+                    ["config", "配置文件（可选）"],
+                  ] as const
+                )
+                  .filter(
+                    ([key]) =>
+                      !settings.useDefault ||
+                      (key !== "python" && key !== "source"),
+                  )
+                  .map(([key, title]) => (
+                    <label key={key}>
+                      {title}
+                      <div className="path-input">
+                        <input
+                          aria-label={title}
+                          value={settings[key]}
+                          disabled={preview || launching || !!connection}
+                          onChange={(e) =>
+                            setSettings({ ...settings, [key]: e.target.value })
+                          }
+                        />
+                        <button
+                          disabled={preview || launching || !!connection}
+                          onClick={() => void choose(key)}
+                        >
+                          选择
+                        </button>
+                      </div>
+                    </label>
+                  ))}
+                <label>
+                  模型后端（留空使用 UCAgent 配置）
+                  <input
+                    value={settings.backend}
+                    disabled={preview || launching || !!connection}
+                    onChange={(e) =>
+                      setSettings({ ...settings, backend: e.target.value })
+                    }
+                    placeholder="例如 opencode"
+                  />
+                </label>
+                <label>
+                  工具目录（可选，多个目录用冒号分隔）
+                  <input
+                    value={settings.toolPath}
+                    disabled={preview || launching || !!connection}
+                    onChange={(e) =>
+                      setSettings({ ...settings, toolPath: e.target.value })
+                    }
+                    placeholder="例如 /home/user/.opencode/bin"
+                  />
+                </label>
+                <p className="subtle">
+                  {settings.useDefault
+                    ? "选择项目目录即可启动 Global。切换到自定义本地环境可指定其他 Python 或源码路径。"
+                    : "使用所选 Python 环境中的 UCAgent，填写源码根目录可切换至指定源码。"}
+                </p>
+              </>
+            )}
             {error && <div className="turn-error">{error}</div>}
             {launchLog && (
               <details open={launching}>
@@ -941,12 +1501,29 @@ export function App() {
               </details>
             )}
             <footer>
+              {!connection && !preview && !endpoint && (
+                <button
+                  disabled={launching || !ready}
+                  onClick={() => void manageEntry(settings)}
+                >
+                  保存项目配置
+                </button>
+              )}
               {connection ? (
                 <button onClick={() => setSetup(false)}>完成</button>
+              ) : endpoint ? (
+                <button
+                  className="primary"
+                  type="submit"
+                  form="attach-global"
+                  disabled={launching}
+                >
+                  {launching ? "正在连接…" : "连接 Global"}
+                </button>
               ) : (
                 <button
                   className="primary"
-                  disabled={launching || !settings.project || !settings.python}
+                  disabled={launching || !ready}
                   onClick={() => void launch(settings)}
                 >
                   {launching ? "正在启动 Global…" : "打开 Global"}

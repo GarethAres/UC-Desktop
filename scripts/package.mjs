@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 const require = createRequire(import.meta.url);
 if (process.platform !== "linux")
   throw new Error("This release script currently packages Linux only.");
+const { version } = require("../package.json");
 const electron = require("electron");
 const output = path.resolve(`release/UC-DeskTop-linux-${process.arch}`);
 // Replace only this script's generated package so removed application assets do not survive.
@@ -19,16 +20,36 @@ await writeFile(
   path.join(appRoot, "package.json"),
   JSON.stringify({
     name: "uc-desktop",
-    version: "0.2.0",
+    version,
     main: "dist/main/index.cjs",
   }),
 );
-const launcher =
-  '#!/bin/sh\nAPP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$APP_DIR/electron" "$@"\n';
-await writeFile(path.join(output, "UC-DeskTop"), launcher);
-await chmod(path.join(output, "UC-DeskTop"), 0o755);
+await cp("scripts/desktop_entry.py", path.join(output, "__init__.py"));
+await cp("uc-desktop", path.join(output, "uc-desktop"));
+await chmod(path.join(output, "uc-desktop"), 0o755);
 await cp("README.md", path.join(output, "README.md"));
 await cp("docs", path.join(output, "docs"), { recursive: true });
+execFileSync(
+  "uv",
+  [
+    "run",
+    "--no-project",
+    "--isolated",
+    "--python",
+    "3.12",
+    "--with",
+    "setuptools-scm",
+    "--with",
+    "packaging",
+    "--with",
+    "tomlkit",
+    "python",
+    "scripts/package_runtime.py",
+    "release/wheels",
+    output,
+  ],
+  { stdio: "inherit" },
+);
 execFileSync(
   "tar",
   [

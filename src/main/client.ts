@@ -1,7 +1,15 @@
 /** Private authenticated transport to one Global; the renderer never selects a server URL. */
 import path from "node:path";
+import { Submissions } from "./submissions";
+import { requiredFeature } from "../shared/features";
+import { request, type IncomingMessage } from "node:http";
 import { randomUUID } from "node:crypto";
-import type { Connection, GlobalState, Request } from "../shared/types";
+import type {
+  Connection,
+  Endpoint,
+  GlobalState,
+  Request,
+} from "../shared/types";
 export function text(value: unknown, name: string, max = 64000): string {
   if (typeof value !== "string" || value.length > max || value.includes("\0"))
     throw new Error(`${name} 格式无效`);
@@ -18,29 +26,19 @@ function id(value: unknown): string {
   if (!/^[A-Za-z0-9_-]+$/.test(s)) throw new Error("任务或执行标识无效");
   return s;
 }
-async function boundedJSON(response: Response): Promise<any> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("服务返回空响应");
-  const parts: Uint8Array[] = [];
+async function boundedJSON(response: IncomingMessage): Promise<any> {
+  const parts: Buffer[] = [];
   let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > 8 * 1024 * 1024) {
-        await reader.cancel();
-        throw new Error("响应超过 8 MiB，请缩小读取范围");
-      }
-      parts.push(value);
-    }
-  } finally {
-    reader.releaseLock();
+  for await (const chunk of response) {
+    size += chunk.length;
+    if (size > 8 * 1024 * 1024)
+      throw new Error("响应超过 8 MiB，请缩小读取范围");
+    parts.push(chunk);
   }
   try {
     return JSON.parse(Buffer.concat(parts).toString("utf8"));
   } catch {
-    throw new Error(`服务返回了无效 JSON（HTTP ${response.status}）`);
+    throw new Error(`服务返回了无效 JSON（HTTP ${response.statusCode}）`);
   }
 }
 export class SessionMismatch extends Error {}
@@ -49,67 +47,150 @@ export class GlobalClient {
   constructor(
     private port: number,
     private password: string,
-    project: string,
+    private destination: string | (Endpoint & { socket?: string }),
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       throw new Error("无效本地端口");
-    this.info = { id: randomUUID(), project, version: "" };
+    this.info = {
+      id: randomUUID(),
+      project: typeof destination === "string" ? destination : "",
+      version: "",
+      protocol: 0,
+      capabilities: [],
+    };
   }
-  async http(route: string, body?: unknown): Promise<any> {
-    let response: Response;
+  private submissions = new Submissions();
+  private readonly operations = new Map<string, string[]>();
+  private ensureLink?: () => Promise<void>;
+  setStorage(directory: string) {
+    const ref = this.info.attached;
+    const authority = ref
+      ? [
+          "external",
+          ref.target.replace(/:\d+$/, "").replace(/^localhost$/i, "127.0.0.1"),
+          String(this.port),
+          ref.workspace,
+        ]
+      : ["local", this.info.project];
+    this.submissions = new Submissions(directory, authority);
+  }
+  monitorLink(check: () => Promise<void>) {
+    this.ensureLink = check;
+  }
+  async replaceSocket(socket: string) {
+    if (typeof this.destination === "string") throw new Error("不是外部连接");
+    const state: GlobalState = await this.http(
+      "/api/session?expected_client_id=" + id(this.controller),
+      undefined,
+      socket,
+    );
+    if (
+      state.client_id !== this.controller ||
+      state.agent_role !== "global" ||
+      state.workspace_dir !== this.info.project ||
+      state.protocol !== this.info.protocol ||
+      state.instance !== "ready" ||
+      !Array.isArray(state.capabilities) ||
+      !this.info.capabilities.every((c) => state.capabilities.includes(c))
+    )
+      throw new SessionMismatch(
+        "远端 Global 身份或状态已变更，请断开后重新连接",
+      );
+    this.destination.socket = socket;
+  }
+  private async http(
+    route: string,
+    body?: unknown,
+    socket?: string,
+  ): Promise<any> {
+    // node:http never follows redirects with credentials and supports private SSH sockets.
+    let response: IncomingMessage;
     try {
-      response = await fetch(`http://127.0.0.1:${this.port}${route}`, {
-        method: body === undefined ? "GET" : "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization:
-            "Basic " + Buffer.from(":" + this.password).toString("base64"),
-          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: "error",
-        signal: AbortSignal.timeout(30000),
+      response = await new Promise<IncomingMessage>((resolve, reject) => {
+        const req = request(
+          {
+            hostname: "127.0.0.1",
+            port: this.port,
+            path: route,
+            socketPath:
+              typeof this.destination === "string"
+                ? undefined
+                : (socket ?? this.destination.socket),
+            method: body === undefined ? "GET" : "POST",
+            headers: {
+              Accept: "application/json",
+              Authorization:
+                "Basic " + Buffer.from(":" + this.password).toString("base64"),
+              ...(body === undefined
+                ? {}
+                : { "Content-Type": "application/json" }),
+            },
+            signal: AbortSignal.timeout(30000),
+          },
+          resolve,
+        );
+        req.once("error", reject);
+        req.end(body === undefined ? undefined : JSON.stringify(body));
       });
     } catch {
       throw new Error(
         body === undefined
-          ? "Global 连接失败或超时，请检查服务状态"
-          : "请求未得到确认。结果未知，请刷新状态；不要重复提交控制操作。",
+          ? "Global 连接失败或超时，请检查服务状态和 SSH 转发"
+          : "请求未得到确认。结果未知，请刷新状态，避免重复提交。",
       );
     }
-    const data = await boundedJSON(response);
-    if (!response.ok)
+    const status = response.statusCode!;
+    if (socket && (status === 401 || status === 409)) {
+      response.destroy();
+      throw new SessionMismatch(
+        "远端 Global 身份或认证已变更，请断开后重新连接",
+      );
+    }
+    if (status === 401) {
+      response.destroy();
+      throw new Error("Global 认证失败，请检查服务密码");
+    }
+    let data;
+    try {
+      data = await boundedJSON(response);
+    } catch (e) {
+      if (body !== undefined)
+        throw new Error(
+          "响应不完整，结果未知，请核对状态。" + (e as Error).message,
+        );
+      throw e;
+    }
+    if (status < 200 || status >= 300)
       throw new Error(
-        `HTTP ${response.status}: ${typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail ?? data.error ?? data)}`,
+        `HTTP ${status}: ${typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail ?? data.error ?? data)}`,
       );
     return data;
   }
   private controller = "";
   async connect(): Promise<Connection> {
     const state: GlobalState = await this.http("/api/session");
+    const expected =
+      typeof this.destination === "string"
+        ? path.join(this.destination, "workspace")
+        : this.destination.workspace;
+    const root = text(state.workspace_dir, "Global 管理根", 4096);
     if (
       state.agent_role !== "global" ||
-      state.workspace_dir !== path.join(this.info.project, "workspace")
+      !path.posix.isAbsolute(root) ||
+      (expected && root !== expected)
     )
       throw new SessionMismatch("Global 项目身份不匹配");
     if (
       state.protocol !== 1 ||
-      ![
-        "actor_logs",
-        "task_changes",
-        "actor_history",
-        "actor_files",
-        "operation_query",
-        "review",
-        "command_confirmation",
-        "workbench",
-        "messages",
-        "guidance",
-      ].every((key) => state.capabilities?.includes(key))
+      !Array.isArray(state.capabilities) ||
+      !state.capabilities.every((x) => typeof x === "string") ||
+      !state.capabilities.includes("messages")
     )
       throw new SessionMismatch(
-        "请使用包含配套 Session 接口的 UCAgent desktop 分支",
+        "需要 Global Session 协议 1 和 messages 能力，请检查服务端版本",
       );
+    this.info.capabilities = state.capabilities;
+    this.info.protocol = state.protocol;
     if (state.instance !== "ready") throw new Error("Global 尚未就绪");
     this.controller = id(state.client_id);
     const meta = await this.request({
@@ -118,20 +199,60 @@ export class GlobalClient {
     });
     if (meta.data?.product !== "UCAgent")
       throw new SessionMismatch("目标不是 UCAgent");
+    if (typeof this.destination !== "string") {
+      this.info.attached = { target: this.destination.target, workspace: root };
+      this.info.project = root;
+    }
     this.info.version = String(meta.data.version);
     return { ...this.info };
   }
   async request(r: Request): Promise<any> {
+    const feature = requiredFeature(r);
+    if (feature && !this.info.capabilities.includes(feature))
+      throw new Error(
+        "服务端未提供此功能：" +
+          feature +
+          "（UCAgent " +
+          this.info.version +
+          "）",
+      );
+    if (r.action === "pending") return this.submissions.pending();
+    if (r.action === "dismiss")
+      return this.submissions.dismiss(id(r.submissionId));
+    if (this.ensureLink) await this.ensureLink();
     const q = new URLSearchParams({ expected_client_id: id(this.controller) });
     const send = (route: string, body?: unknown) =>
       this.http("/api/" + route + "?" + q, body);
     const session = (route: string, body?: unknown) =>
       send("session" + route, body);
-    const act = (body: object) =>
-      this.http(
+    const operationKey = JSON.stringify([
+      r.taskId,
+      r.clientId,
+      r.subId,
+      r.subAttempt,
+    ]);
+    const act = async (body: object) => {
+      const response = await this.http(
         "/api/session/action?expected_client_id=" + id(this.controller),
         { ...body, session_id: this.info.id },
       );
+      if (r.action === "act") {
+        const op =
+          response?.operation_id ??
+          response?.data?.operation?.id ??
+          (response?.status === "accepted" ? response.data?.id : undefined);
+        if (op) {
+          const ids = this.operations.get(operationKey) ?? [];
+          this.operations.set(
+            operationKey,
+            [...new Set([...ids, id(op)])].slice(-10),
+          );
+          if (this.operations.size > 100)
+            this.operations.delete(this.operations.keys().next().value!);
+        }
+      }
+      return response;
+    };
     const number = (value: unknown, min = 0) => {
       if (
         typeof value !== "number" ||
@@ -153,15 +274,28 @@ export class GlobalClient {
       case "catalog":
         if (r.query) q.set("query", text(r.query, "DUT", 128));
         return session("/catalog");
+      case "related":
+        if (!r.requestIds?.length || r.requestIds.length > 20)
+          throw new Error("请选择一页消息");
+        for (const key of r.requestIds) q.append("request_id", id(key));
+        return session("/related");
       case "issues":
         return session("/issues");
       case "start":
         if (!r.workflow) throw new Error("缺少工作流参数");
-        return act({
-          action: "start_workflow",
-          submission_id: id(r.submissionId),
-          request: r.workflow,
-        });
+        return this.submissions.submit(
+          r.workflow,
+          id(r.submissionId),
+          (submission_id) =>
+            act({
+              action: "start_workflow",
+              submission_id,
+              request: r.workflow,
+            }),
+        );
+      case "submission":
+        q.set("submission_id", id(r.submissionId));
+        return session("/submission");
       case "metadata":
         return send("ui-meta");
       case "global":
@@ -169,6 +303,8 @@ export class GlobalClient {
       case "counts":
         return session("/counts");
       case "tasks":
+        if (r.query) q.set("query", text(r.query, "任务查询", 128));
+        if (r.filter) q.set("filter_by", text(r.filter, "筛选", 32));
         return session("/tasks");
       case "changes":
         return session("/changes", {
@@ -217,6 +353,9 @@ export class GlobalClient {
       return session("/actor");
     }
     const client_id = id(r.clientId);
+    if (r.action === "operations")
+      return this.operations.get(operationKey) ?? [];
+    if (r.action === "result" && !r.subId) return session("/result");
     if (r.action === "stage" && !r.subId) {
       q.set("index", String(number(r.index)));
       return session("/stage");

@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { stat, realpath } from "node:fs/promises";
 import path from "node:path";
 import { GlobalClient, SessionMismatch, text } from "./client";
-import type { ProjectSettings } from "../shared/types";
+import type { LocalRuntime, ProjectSettings } from "../shared/types";
 
 /** Keep the selected Python environment and explicitly selected CLI tools available to all children. */
 export async function backendEnvironment(
@@ -44,7 +44,10 @@ export class BackendProcesses {
     return this.children.size > 0 || this.launching;
   }
   /** Launch through argv/stdin, wait for authenticated readiness, and preserve slow shutdowns. */
-  async launch(input: ProjectSettings): Promise<GlobalClient> {
+  async launch(
+    input: ProjectSettings,
+    runtime?: LocalRuntime,
+  ): Promise<GlobalClient> {
     if (this.launching) throw new Error("另一个服务正在启动，请等待");
     this.launching = true;
     this.log = "";
@@ -81,7 +84,18 @@ export class BackendProcesses {
         (!path.isAbsolute(input.config) || !(await stat(input.config)).isFile())
       )
         throw new Error("请选择配置文件的绝对路径");
-      const environment = await backendEnvironment(input);
+      const environment: NodeJS.ProcessEnv = await backendEnvironment(input);
+      delete environment.PYTHONHOME;
+      const prefix = path.dirname(path.dirname(input.python));
+      try {
+        await stat(path.join(prefix, "pyvenv.cfg"));
+        environment.VIRTUAL_ENV = prefix;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        delete environment.VIRTUAL_ENV;
+      }
+      if (runtime?.kind === "bundled") environment.PYTHONNOUSERSITE = "1";
+      environment.PYTHONSAFEPATH = "1";
       const port = await new Promise<number>((resolve, reject) => {
         const server = createServer();
         server.once("error", reject);
@@ -153,7 +167,12 @@ export class BackendProcesses {
         this.log += `\n启动输入失败：${e.message}\n`;
       });
       child.stdin!.end(
-        JSON.stringify({ source: input.source, args, password }) + "\n",
+        JSON.stringify({
+          source: input.source,
+          args,
+          password,
+          expectedVersion: runtime?.version,
+        }) + "\n",
       );
       const deadline = Date.now() + 120000;
       let last = "尚未就绪";

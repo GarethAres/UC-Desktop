@@ -191,6 +191,7 @@ export function useProject(
   request: Query,
   showIssues: boolean,
   waiting?: number,
+  search = "",
 ) {
   const [catalog, setCatalog] = useState<Catalog>(),
     [issues, setIssues] = useState<AgentSnapshot[]>([]);
@@ -201,20 +202,29 @@ export function useProject(
     setCatalog(undefined);
     setProblem("");
     if (!connection) return;
+    if (!connection.capabilities.includes("workbench")) {
+      setProblem("服务端未启用工作台扩展，请通过 Global 操作");
+      return;
+    }
     let stale = false;
-    request<Catalog>({ action: "catalog" })
-      .then((c) => {
-        if (!stale) setCatalog(c);
-      })
-      .catch((e) => {
-        if (!stale) setProblem(e.message);
-      });
+    const timer = setTimeout(
+      () =>
+        void request<Catalog>({ action: "catalog", query: search.trim() })
+          .then((c) => {
+            if (!stale) setCatalog(c);
+          })
+          .catch((e) => {
+            if (!stale) setProblem(e.message);
+          }),
+      search ? 250 : 0,
+    );
     return () => {
       stale = true;
+      clearTimeout(timer);
     };
-  }, [connection, revision]);
+  }, [connection, revision, search]);
   useEffect(() => {
-    if (!connection) {
+    if (!connection?.capabilities.includes("workbench")) {
       setIssues([]);
       setIssueError("");
       return;
@@ -260,12 +270,14 @@ export function useProject(
 }
 export function NewTask({
   catalog,
+  connection,
   request,
   navigate,
   close,
   initial,
 }: {
   catalog: Catalog;
+  connection: Connection;
   request: Query;
   navigate: Navigate;
   close: () => void;
@@ -287,7 +299,56 @@ export function NewTask({
     [independent, separate] = useState(false),
     [error, fail] = useState(""),
     [busy, setBusy] = useState(false);
-  const previous = useRef<{ id: string; key: string } | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<{
+    status: string;
+    receipt?: AgentSnapshot;
+  } | null>(null);
+  const [checking, check] = useState(true);
+  const lookup = connection.capabilities.includes("submission_query");
+  async function inspect() {
+    check(true);
+    try {
+      const id = await request<string | null>({ action: "pending" });
+      setPending(id);
+      setReceipt(null);
+      if (id && lookup)
+        setReceipt(await request({ action: "submission", submissionId: id }));
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      check(false);
+    }
+  }
+  useEffect(() => {
+    void inspect();
+  }, []);
+  async function clear() {
+    if (!pending) return;
+    const row = receipt?.receipt;
+    if (
+      !row &&
+      !window.confirm(
+        "尚未确认服务器是否已经创建任务。清除本地记录后再次提交可能重复执行，确定已核对任务列表？",
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      await request({ action: "dismiss", submissionId: pending });
+      setPending(null);
+      setReceipt(null);
+      fail("");
+      if (row?.task_id) {
+        close();
+        navigate(targetOf(row));
+      }
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const selected = catalog.duts[dut],
     spec = catalog.workflows.find((x) => x.workflow === workflow);
   async function submit() {
@@ -301,9 +362,6 @@ export function NewTask({
         message.trim() || `使用 ${workflow} 验证 ${selected.dut_name}`,
       independent,
     };
-    const key = JSON.stringify(requestData);
-    if (previous.current?.key !== key)
-      previous.current = { key, id: crypto.randomUUID() };
     setBusy(true);
     fail("");
     try {
@@ -312,7 +370,7 @@ export function NewTask({
       >({
         action: "start",
         workflow: requestData,
-        submissionId: previous.current.id,
+        submissionId: crypto.randomUUID(),
       });
       if (!row.task_id || row.accepted === false)
         throw new Error(
@@ -326,6 +384,7 @@ export function NewTask({
       navigate(targetOf(row));
     } catch (e) {
       fail((e as Error).message);
+      await inspect();
     } finally {
       setBusy(false);
     }
@@ -343,6 +402,36 @@ export function NewTask({
             <Icon name="x" />
           </button>
         </div>
+        {pending && (
+          <div className="warning stack">
+            <strong>
+              {receipt?.status === "blocked"
+                ? "任务未受理，请查看原任务"
+                : receipt?.receipt?.task_id
+                  ? "已收到任务回执 · " + receipt.receipt.task_id
+                  : receipt?.status === "unknown"
+                    ? "未查到回执，请先核对任务列表"
+                    : "上次提交尚未确认"}
+            </strong>
+            <small>
+              {pending} · 相同内容重试将沿用原编号。
+              {!lookup && "服务端不支持回执查询。"}
+            </small>
+            <div className="row">
+              {lookup && (
+                <button
+                  disabled={busy || checking}
+                  onClick={() => void inspect()}
+                >
+                  查询回执
+                </button>
+              )}
+              <button disabled={busy || checking} onClick={() => void clear()}>
+                {receipt?.receipt?.task_id ? "打开对应任务" : "清除提交记录"}
+              </button>
+            </div>
+          </div>
+        )}
         <fieldset disabled={busy} className="stack">
           <label>
             选择 DUT
@@ -428,7 +517,14 @@ export function NewTask({
             取消
           </button>
           <button
-            disabled={busy || !selected || !workflow || !profile}
+            disabled={
+              busy ||
+              checking ||
+              !!receipt?.receipt ||
+              !selected ||
+              !workflow ||
+              !profile
+            }
             className="primary"
             onClick={submit}
           >

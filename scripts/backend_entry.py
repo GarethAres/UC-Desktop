@@ -3,14 +3,27 @@ import json
 import os
 import runpy
 import sys
+import sysconfig
 
 request = json.loads(sys.stdin.readline())
+os.environ["UCAGENT_CMD_PASSWORD"] = request["password"]
 source = request.get("source")
+if not source:
+    # Prefer the selected interpreter's installation over unrelated inherited PYTHONPATH entries.
+    site = sysconfig.get_path("purelib")
+    if os.path.isfile(os.path.join(site, "ucagent", "__init__.py")):
+        source = site
 if source:
     if not os.path.isfile(os.path.join(source, "ucagent", "__init__.py")):
         raise ValueError("Source root must contain ucagent/__init__.py")
     sys.path.insert(0, source)
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (source, os.environ.get("PYTHONPATH"))))
-os.environ["UCAGENT_CMD_PASSWORD"] = request["password"]
+import ucagent
+
+if source and not os.path.samefile(ucagent.__file__, os.path.join(source, "ucagent", "__init__.py")):
+    raise RuntimeError("Loaded UCAgent does not match the selected source directory")
+expected = request.get("expectedVersion")
+if expected and ucagent.__version__ != expected:
+    raise RuntimeError(f"Expected UCAgent {expected}, loaded {ucagent.__version__} from {ucagent.__file__}")
 sys.argv = ["ucagent", *request["args"]]
 runpy.run_module("ucagent", run_name="__main__")

@@ -80,6 +80,7 @@ export function AgentPage({
   navigate: (t: PageTarget) => void;
   setChildren: (a: AgentSnapshot[]) => void;
 }) {
+  const has = (name: string) => connection.capabilities.includes(name);
   const stream = streamKey(target);
   const cacheKey = stream + (target.historical ? ":history" : "");
   const saved = cache.get(cacheKey);
@@ -88,7 +89,8 @@ export function AgentPage({
     [system, setSystem] = useState<Transcript>(saved?.console ?? empty()),
     [draft, setDraft] = useState(saved?.draft ?? ""),
     [mode, setMode] = useState<"guidance" | "command">(
-      saved?.mode ?? "guidance",
+      saved?.mode ??
+        (!target.subId && !has("guidance") ? "command" : "guidance"),
     );
   const [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
@@ -108,6 +110,7 @@ export function AgentPage({
       }
     >
   >();
+  const [readProblem, setReadProblem] = useState("");
   const [operations, setOperations] = useState<any[]>([]),
     [files, setFiles] = useState<any[]>([]),
     [directory, setDirectory] = useState(""),
@@ -149,10 +152,14 @@ export function AgentPage({
       running = false;
     let timer: ReturnType<typeof setTimeout>;
 
+    let failures = 0;
     let logged = "";
+    const finished = new Map<string, any>();
+    let restored = false;
     async function poll() {
       if (disposed || running) return;
       running = true;
+      let loaded = false;
       try {
         const next = await call<AgentSnapshot>({
           action: "snapshot",
@@ -174,85 +181,136 @@ export function AgentPage({
         snapRef.current = next;
         setSnapshot(next);
         setOnline(!next.connection_error);
-        if (!target.subId && !target.historical) {
-          if (next.agent_role === "single") setChildren([]);
-          else {
-            const tree = await call<{ children: AgentSnapshot[] }>({
-              action: "children",
-              ...childPage.current,
-            });
-            if (disposed) return;
-            setChildren(tree.children);
+        loaded = true;
+        const problems: string[] = [];
+        async function resource(label: string, load: () => Promise<void>) {
+          try {
+            await load();
+          } catch (error) {
+            problems.push(label + " · " + (error as Error).message);
           }
         }
-        for (const channel of ["message", "console"] as const) {
-          for (let i = 0; i < 3; i++) {
-            const tr = refs.current[channel];
-            const page = await call<EventPage>({
-              action: "events",
-              clientId: next.client_id,
-              channel,
-              after: tr.cursor,
-              generation: tr.generation,
-            });
-            if (disposed) return;
-            if (page.available === false) {
-              refs.current[channel] = {
-                ...tr,
-                unavailable: page.message || "此执行没有结构化历史输出",
-              };
-              break;
+        await Promise.all([
+          resource("子任务", async () => {
+            if (!target.subId && !target.historical) {
+              if (next.agent_role === "single") setChildren([]);
+              else {
+                const tree = await call<{ children: AgentSnapshot[] }>({
+                  action: "children",
+                  ...childPage.current,
+                });
+                if (disposed) return;
+                setChildren(tree.children);
+              }
             }
-            refs.current[channel] = appendPage(tr, page);
-            if (!page.has_more) break;
-          }
-        }
-        setEvents(refs.current.message);
-        setSystem(refs.current.console);
-        if (
-          next.readonly &&
-          !next.connected &&
-          (next.historical ||
-            ["stopped", "failed"].includes(next.process_status ?? "")) &&
-          logged !== streamId
-        ) {
-          const saved = await call<NonNullable<typeof logs>>({
-            action: "logs",
-            clientId: next.client_id,
-          });
-          if (disposed) return;
-          logged = streamId;
-          setLogs(saved);
-        }
-        if (!next.readonly) {
-          const results = [];
-          for (const id of [...opIds.current].slice(-10)) {
-            try {
-              results.push(
-                await call({
-                  action: "operation",
-                  operationId: id,
+          }),
+          ...(["message", "console"] as const).map((channel) =>
+            resource(channel === "message" ? "消息" : "Console", async () => {
+              for (let i = 0; i < 3; i++) {
+                const tr = refs.current[channel];
+                const page = await call<EventPage>({
+                  action: "events",
                   clientId: next.client_id,
+                  channel,
+                  after: tr.cursor,
+                  generation: tr.generation,
+                });
+                if (disposed) return;
+                if (page.available === false) {
+                  refs.current[channel] = {
+                    ...tr,
+                    unavailable: page.message || "此执行没有结构化历史输出",
+                  };
+                  break;
+                }
+                refs.current[channel] = appendPage(tr, page);
+                if (!page.has_more) break;
+              }
+              if (!disposed)
+                (channel === "message" ? setEvents : setSystem)(
+                  refs.current[channel],
+                );
+            }),
+          ),
+          resource("日志", async () => {
+            if (
+              has("actor_logs") &&
+              next.readonly &&
+              !next.connected &&
+              (next.historical ||
+                ["stopped", "failed"].includes(next.process_status ?? "")) &&
+              logged !== streamId
+            ) {
+              const saved = await call<NonNullable<typeof logs>>({
+                action: "logs",
+                clientId: next.client_id,
+              });
+              if (disposed) return;
+              logged = streamId;
+              setLogs(saved);
+            }
+          }),
+          resource("操作回执", async () => {
+            if (!next.readonly && has("operation_query")) {
+              if (!restored) {
+                for (const id of await call<string[]>({ action: "operations" }))
+                  opIds.current.add(id);
+                restored = true;
+              }
+              const results = await Promise.all(
+                [...opIds.current].slice(-10).map(async (id) => {
+                  if (finished.has(id)) return finished.get(id);
+                  try {
+                    const result = await call<{ state: string }>({
+                      action: "operation",
+                      operationId: id,
+                      clientId: next.client_id,
+                    });
+                    if (
+                      ["succeeded", "failed", "cancelled"].includes(
+                        result.state,
+                      )
+                    )
+                      finished.set(id, result);
+                    return result;
+                  } catch (e) {
+                    if (/HTTP 404/.test((e as Error).message)) {
+                      opIds.current.delete(id);
+                      setNotice("较早操作已离开后端保留范围。");
+                    } else throw e;
+                  }
                 }),
               );
-            } catch (e) {
-              if (/HTTP 404/.test((e as Error).message)) {
-                opIds.current.delete(id);
-                setNotice("较早操作已离开后端保留范围。");
-              } else throw e;
+              if (disposed) return;
+              for (const id of finished.keys())
+                if (!opIds.current.has(id)) finished.delete(id);
+              setOperations(results.filter(Boolean));
             }
-            if (disposed) return;
-          }
-          setOperations(results);
-        }
+          }),
+        ]);
+        if (!disposed) setReadProblem(problems.join(" / "));
+        failures = 0;
       } catch (e) {
         if (!disposed) {
-          setOnline(false);
-          setError((e as Error).message);
+          if (!loaded) {
+            setOnline(false);
+            failures++;
+          }
+          setReadProblem((e as Error).message);
         }
       } finally {
         running = false;
-        if (!disposed) timer = setTimeout(poll, 1500);
+        if (!disposed)
+          timer = setTimeout(
+            poll,
+            Math.min(
+              30000,
+              Math.max(
+                document.hidden ? 8000 : 0,
+                target.historical ? 15000 : 1800 * 2 ** Math.min(5, failures),
+              ),
+            ),
+          );
       }
     }
     refresh.current = () => {
@@ -298,7 +356,7 @@ export function AgentPage({
         result.operation_id ??
         result.data?.operation?.id ??
         (result.status === "accepted" ? result.data?.id : undefined);
-      if (op) {
+      if (op && has("operation_query")) {
         opIds.current.add(op);
         while (opIds.current.size > 10)
           opIds.current.delete(opIds.current.values().next().value!);
@@ -491,6 +549,7 @@ export function AgentPage({
     setOutput(undefined);
     setOutputError("");
     if (
+      has("workbench") &&
       !sub &&
       s?.connected &&
       viewIndex !== undefined &&
@@ -550,7 +609,8 @@ export function AgentPage({
     }
   }
   const childrenCard = s && <Children s={s} navigate={navigate} flip={flip} />;
-  const hasFiles = s?.connected && (!sub || s.workspace_active);
+  const hasFiles =
+    has("actor_files") && s?.connected && (!sub || s.workspace_active);
   const changes = output && {
     ...Object.fromEntries(
       Object.values(output.output_files)
@@ -598,7 +658,7 @@ export function AgentPage({
           <StageList s={s} select={pick} />
         </Section>
       )}
-      {s.evidence_status === "accepted" && !sub ? (
+      {has("workbench") && s.evidence_status === "accepted" && !sub ? (
         <Section title="验收产物">
           <Artifacts s={s} open={(p) => void artifact(p)} />
         </Section>
@@ -700,6 +760,7 @@ export function AgentPage({
           ) : null,
         )}
       {!sub &&
+        has("review") &&
         !issue &&
         s?.stages?.some(
           (x) => x.index === s.stage_index && x.needs_human_check,
@@ -724,13 +785,15 @@ export function AgentPage({
             <Icon name="terminal" />
             Console
           </button>
-          <button
-            className={detail === "logs" ? "active" : ""}
-            onClick={() => setDetail(detail === "logs" ? "" : "logs")}
-          >
-            <Icon name="file" />
-            日志
-          </button>
+          {has("actor_logs") && (
+            <button
+              className={detail === "logs" ? "active" : ""}
+              onClick={() => setDetail(detail === "logs" ? "" : "logs")}
+            >
+              <Icon name="file" />
+              日志
+            </button>
+          )}
           {hasFiles && (
             <button onClick={() => void browse("")}>
               <Icon name="folder" />
@@ -833,20 +896,24 @@ export function AgentPage({
               ["chart", sub ? "交付结果" : "验证结果"],
               ["history", "执行历史"],
             ] as const
-          ).map(([name, t], i) => (
-            <button
-              key={i}
-              className={"tab " + (tab === i ? "active" : "")}
-              onClick={() => {
-                setTab(i);
-                if (i === 1) update((n) => n + 1);
-              }}
-            >
-              <Icon name={name} size={16} />
-              {t}
-            </button>
-          ))}
+          ).map(
+            ([name, t], i) =>
+              (i !== 3 || has("actor_history")) && (
+                <button
+                  key={i}
+                  className={"tab " + (tab === i ? "active" : "")}
+                  onClick={() => {
+                    setTab(i);
+                    if (i === 1) update((n) => n + 1);
+                  }}
+                >
+                  <Icon name={name} size={16} />
+                  {t}
+                </button>
+              ),
+          )}
         </div>
+        {readProblem && <div className="sync-warning">{readProblem}</div>}
         <ErrorBanner error={error} clear={() => setError("")} />
         {!!s?.error && <div className="turn-error">{pretty(s.error)}</div>}
         {s?.connection_error && (
@@ -865,15 +932,17 @@ export function AgentPage({
               <small>{issue.next_action}</small>
             </div>
             <div>
-              {(s?.recovery?.actions ?? []).map((a) => (
-                <button
-                  key={a}
-                  disabled={!canAct}
-                  onClick={() => void openRecovery(a, issue.id)}
-                >
-                  {recoveryLabel(a)}
-                </button>
-              ))}
+              {(s?.recovery?.actions ?? [])
+                .filter((a) => a !== "review" || has("review"))
+                .map((a) => (
+                  <button
+                    key={a}
+                    disabled={!canAct}
+                    onClick={() => void openRecovery(a, issue.id)}
+                  >
+                    {recoveryLabel(a)}
+                  </button>
+                ))}
             </div>
           </div>
         )}
@@ -969,39 +1038,44 @@ export function AgentPage({
                 </button>
               )}
             </div>
-            {!s?.readonly && (
-              <Composer
-                value={draft}
-                setValue={setDraft}
-                send={() => void send()}
-                disabled={!canAct}
-                busy={busy}
-                placeholder={
-                  sub
-                    ? "向父 Super 提交关于此 Sub 的指导…"
-                    : mode === "command"
-                      ? "输入 UCAgent Console 命令…"
-                      : single
-                        ? "向当前 Single 发送消息…"
-                        : "向当前 Super 补充指导…"
-                }
-              >
-                <span className="row green">
-                  <Icon name="spark" size={15} />
-                  {sub ? "指导交给父 Super" : role}
-                  {!sub && (
-                    <select
-                      aria-label="输入类型"
-                      value={mode}
-                      onChange={(e) => setMode(e.target.value as typeof mode)}
-                    >
-                      <option value="guidance">补充指导</option>
-                      <option value="command">Console 命令</option>
-                    </select>
-                  )}
-                </span>
-              </Composer>
-            )}
+            {!s?.readonly &&
+              (has("guidance") || (!sub && has("command_confirmation"))) && (
+                <Composer
+                  value={draft}
+                  setValue={setDraft}
+                  send={() => void send()}
+                  disabled={!canAct}
+                  busy={busy}
+                  placeholder={
+                    sub
+                      ? "向父 Super 提交关于此 Sub 的指导…"
+                      : mode === "command"
+                        ? "输入 UCAgent Console 命令…"
+                        : single
+                          ? "向当前 Single 发送消息…"
+                          : "向当前 Super 补充指导…"
+                  }
+                >
+                  <span className="row green">
+                    <Icon name="spark" size={15} />
+                    {sub ? "指导交给父 Super" : role}
+                    {!sub && (
+                      <select
+                        aria-label="输入类型"
+                        value={mode}
+                        onChange={(e) => setMode(e.target.value as typeof mode)}
+                      >
+                        {has("guidance") && (
+                          <option value="guidance">补充指导</option>
+                        )}
+                        {has("command_confirmation") && (
+                          <option value="command">Console 命令</option>
+                        )}
+                      </select>
+                    )}
+                  </span>
+                </Composer>
+              )}
             <small>
               {notice ||
                 (s?.readonly
@@ -1052,7 +1126,13 @@ export function AgentPage({
                     {childrenCard}
                   </>
                 ) : (
-                  <Results s={s} call={call} open={artifact} />
+                  <Results
+                    s={s}
+                    call={call}
+                    open={artifact}
+                    summaryEnabled={has("result_view")}
+                    filesEnabled={has("workbench")}
+                  />
                 )}
               </div>
             </div>

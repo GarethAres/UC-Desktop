@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=80", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uc-desktop"
+description = "UCAgent desktop workbench with a matched local backend"
+requires-python = ">=3.11"
+dynamic = ["version", "dependencies"]
+
+[tool.setuptools]
+packages = []

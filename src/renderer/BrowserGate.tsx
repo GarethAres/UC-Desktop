@@ -19,6 +19,8 @@ function bridge(code: string): DesktopAPI {
   }
   return {
     preferences: () => invoke("preferences"),
+    manage: async () => ({ ok: false, error: "预览项目由服务端管理" }),
+    attach: async () => ({ ok: false, error: "预览服务仅允许访问指定项目" }),
     launch: () => invoke("launch"),
     stop: (id) => invoke("stop", id),
     request: (r) => invoke("request", r),

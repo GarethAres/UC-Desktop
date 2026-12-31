@@ -27,6 +27,7 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("dialog", (d) => d.accept());
   await page.getByRole("dialog", { name: "项目设置" }).waitFor();
+  await page.getByLabel("UCAgent 运行环境").selectOption("custom");
   for (const [label, value] of [
     ["项目目录", f.project],
     ["Python 可执行文件", f.settings.python],
@@ -40,6 +41,22 @@ try {
     .waitFor({ state: "hidden", timeout: 130000 });
   await page.getByRole("heading", { name: "今天要验证什么？" }).waitFor();
   await page.screenshot({ path: await output("global-home.png") });
+  const original = await page.evaluate(() => window.desktop.preferences());
+  await page.reload();
+  await page.getByRole("button", { name: "关闭项目", exact: true }).waitFor();
+  const restored = await page.evaluate(() => window.desktop.preferences());
+  assert.ok(
+    original.ok &&
+      restored.ok &&
+      original.data.active?.id === restored.data.active?.id,
+  );
+  await page.getByLabel("搜索 DUT").fill("bet");
+  await page.locator("button.file").filter({ hasText: "Beta" }).waitFor();
+  await page
+    .locator("button.file")
+    .filter({ hasText: "Alpha" })
+    .waitFor({ state: "hidden" });
+  await page.getByLabel("搜索 DUT").fill("");
   await page
     .getByLabel("向 Global 描述验证需求…", { exact: true })
     .fill("Verify Alpha");
@@ -86,6 +103,8 @@ try {
     .waitFor();
   await page.getByRole("button", { name: "关闭详情", exact: true }).click();
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await page.locator(".operations").waitFor({ timeout: 15000 });
+  await page.reload();
   await page.locator(".operations").waitFor({ timeout: 15000 });
   await page.getByRole("button", { name: "← Global", exact: true }).click();
   await page
@@ -161,11 +180,21 @@ try {
   });
   const reopened = await app.firstWindow();
   reopened.on("dialog", (d) => d.accept());
+  await reopened.getByRole("dialog", { name: "项目设置" }).waitFor();
+  assert.equal(await reopened.locator(".task-item").count(), 0);
+  await reopened.locator(".recent-projects button").first().click();
   await reopened
     .locator(".task-item")
     .filter({ hasText: "Alpha" })
     .waitFor({ timeout: 130000 });
   assert.equal(await reopened.locator(".task-item").count(), 2);
+  await reopened.getByLabel("搜索任务").fill("Alpha");
+  await reopened
+    .locator(".task-item")
+    .filter({ hasText: "Beta" })
+    .waitFor({ state: "hidden" });
+  await reopened.locator(".task-item").filter({ hasText: "Alpha" }).waitFor();
+  await reopened.getByLabel("搜索任务").fill("");
   await reopened
     .getByLabel("向 Global 描述验证需求…", { exact: true })
     .waitFor();
@@ -175,7 +204,7 @@ try {
     .waitFor({ timeout: 30000 });
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: Electron Global home, natural-language queue, real Super/Sub pages, independent drafts, files, guidance, two-task switching, review/resume, result notification, saved history, automatic project reopening and safe shutdown.",
+    "PASS: Electron Global home, natural-language queue, real Super/Sub pages, independent drafts, files, guidance, two-task switching, review/resume, result notification, saved history, recent project reopening and safe shutdown.",
   );
 } catch (error) {
   const page = app?.windows()[0];

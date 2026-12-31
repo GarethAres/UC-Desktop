@@ -94,6 +94,7 @@ try {
     .filter({ hasText: "成功" })
     .waitFor({ timeout: 120000 });
   await button("验证结果").click();
+  await p.getByText("Fixture result", { exact: false }).waitFor();
   await p.locator(".content .file").filter({ hasText: "result.md" }).click();
   await p
     .locator(".file-preview")

@@ -4,6 +4,7 @@ import path from "node:path";
 import { BackendProcesses } from "../src/main/process";
 import { fixture, until } from "../tests/fixture";
 const f = await fixture();
+process.env.HOME = f.env.HOME;
 process.env.PYTHONPATH = f.env.PYTHONPATH;
 
 const manager = new BackendProcesses(path.resolve("scripts/backend_entry.py"));
@@ -217,6 +218,31 @@ try {
     path: "out/result.md",
   });
   assert.match(artifact.content, /Alpha/);
+  const result = await call({
+    action: "result",
+    taskId,
+    clientId: snap.client_id,
+  });
+  assert.equal(result.title, "Fixture result");
+  assert.equal(result.sections[0].detail, artifact.content);
+  const searched = await call({
+    action: "tasks",
+    query: "alp",
+    filter: "super",
+  });
+  assert.deepEqual(
+    searched.agents.map((t: any) => t.task_id),
+    [taskId],
+  );
+  assert.deepEqual(
+    (await call({ action: "tasks", query: "alp", filter: "single" })).agents,
+    [],
+  );
+  const related = await call({
+    action: "related",
+    requestIds: [first.request_id],
+  });
+  assert.equal(related[0].task_id, taskId);
   await assert.rejects(
     () =>
       call({
@@ -342,6 +368,12 @@ try {
   const launch = { action: "start", submissionId: "form-test", workflow };
   const launched = await next(launch);
   assert.ok(launched.task_id);
+  assert.equal(launched.accepted, false);
+  assert.equal(launched.error_code, "CONTINUATION_BLOCKED");
+  assert.deepEqual(
+    await next({ action: "submission", submissionId: "form-test" }),
+    { status: "blocked", receipt: launched },
+  );
   assert.deepEqual(await next(launch), launched);
   await assert.rejects(
     () =>

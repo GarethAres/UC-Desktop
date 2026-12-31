@@ -14,7 +14,7 @@ import {
   type Query,
 } from "./Workbench";
 import { label, pretty } from "./conversation";
-import { parseDelivery, type Delivery } from "./results";
+import { parseResult, type ResultView } from "./results";
 
 const stagesOf = (s: AgentSnapshot) => s.mission?.stages ?? s.stages ?? [];
 export function StageList({
@@ -351,6 +351,8 @@ export function History({
   );
 }
 export function Results({
+  summaryEnabled,
+  filesEnabled,
   s,
   call,
   open,
@@ -358,32 +360,24 @@ export function Results({
   s: AgentSnapshot;
   call: Query;
   open: (p: string) => void;
+  summaryEnabled: boolean;
+  filesEnabled: boolean;
 }) {
-  const [data, set] = useState<Delivery>(),
+  const [data, set] = useState<ResultView>(),
     [err, fail] = useState("");
   const accepted =
     s.evidence_status === "accepted" && s.task_outcome === "succeeded";
-  const summaries =
-    accepted && s.workflow === "toffee-ut:ut"
-      ? Object.keys(s.artifacts ?? {}).filter((f) =>
-          /(^|\/)docs\/delivery-summary\.json$/.test(f),
-        )
-      : [];
-  const summary = summaries.length === 1 ? summaries[0] : undefined;
-  const report = summary?.replace(/delivery-summary\.json$/, "Report.md");
-  const base = summary?.slice(0, -"docs/delivery-summary.json".length);
+  const summary = accepted && summaryEnabled;
+  const report = data?.report;
   const stage = stagesOf(s).find((st) => st.index === s.stage_index);
   useEffect(() => {
     let stale = false;
     set(undefined);
     fail("");
     if (summary)
-      call<FilePreview>({ action: "artifact", path: summary })
-        .then((file) => {
-          if (file.truncated)
-            throw new Error("验收摘要超过预览上限，无法展示完整统计");
-          const result = parseDelivery(file.content);
-          if (!stale) set(result);
+      call<unknown>({ action: "result" })
+        .then((value) => {
+          if (!stale && value !== null) set(parseResult(value));
         })
         .catch((e) => {
           if (!stale) fail(e.message);
@@ -396,18 +390,13 @@ export function Results({
     <>
       <div className="between">
         <h2>{s.dut_name} 验证结果</h2>
-        {report && Object.hasOwn(s.artifacts ?? {}, report) && (
+        {filesEnabled && report && Object.hasOwn(s.artifacts ?? {}, report) && (
           <button className="btn" onClick={() => open(report)}>
             <Icon name="file" />
             查看报告
           </button>
         )}
       </div>
-      {summaries.length > 1 && (
-        <p className="warning">
-          本次验收包含多个交付摘要，请在产物列表中分别查看。
-        </p>
-      )}
       {!accepted && stage && (
         <div className="card padded stack">
           <h3>当前阶段 · {stage.title || stage.name}</h3>
@@ -425,93 +414,68 @@ export function Results({
       {err && <p className="red">{err}</p>}
       {data && (
         <>
-          <div className={"note " + (data.status === "PASS" ? "" : "reject")}>
+          <div
+            className={
+              "note " +
+              (["FAIL", "INCOMPLETE"].includes(data.status) ? "reject" : "")
+            }
+          >
             <b>
-              {data.status === "PASS"
-                ? "DUT 检查通过"
-                : data.status === "FAIL"
-                  ? "DUT 检查未通过"
-                  : "验证证据不完整"}{" "}
-              · {data.status}
+              {data.title} · {data.status}
             </b>
-            　运行 {data.run}
+            　{data.run}
           </div>
           <div className="stats">
-            <div>
-              <small>仿真用例</small>
-              <strong>{data.counts.全部用例.total}</strong>
-            </div>
-            <div>
-              <small>通过</small>
-              <strong className="green">
-                {data.counts.全部用例.outcomes.PASS ?? 0}
-              </strong>
-            </div>
-            <div>
-              <small>失败及异常</small>
-              <strong className="red">{data.failures.length}</strong>
-            </div>
-          </div>
-          <details className="card padded">
-            <summary>用例分类与状态</summary>
-            <div className="stats">
-              {Object.entries(data.counts).map(([k, v]) => (
-                <div key={k}>
-                  <small>{k}</small>
-                  <strong>{v.total}</strong>
-                  <small>
-                    {Object.entries(v.outcomes)
-                      .map(([outcome, n]) => outcome + " " + n)
-                      .join(" · ")}
-                  </small>
-                </div>
-              ))}
-            </div>
-          </details>
-          <section className="card padded stack">
-            <h3>覆盖率</h3>
-            {Object.entries(data.coverage).map(([k, v]) => (
-              <div key={k}>
-                <div className="between">
-                  {k}
-                  <b>{v == null ? "未采集" : v.toFixed(2) + "%"}</b>
-                </div>
-                {v != null && (
-                  <div className="bar">
-                    <div style={{ width: v + "%" }} />
-                  </div>
-                )}
+            {Object.entries(data.metrics).map(([key, value]) => (
+              <div key={key}>
+                <small>{key}</small>
+                <strong>{value}</strong>
               </div>
             ))}
-          </section>
-          <h3>失败及异常用例 · {data.failures.length}</h3>
-          {data.failures.map((f) => (
-            <details className="card padded" key={f.id}>
-              <summary>
-                {f.id} · {f.status}
-                {f.selftest ? " · 设施自检" : ""}
-              </summary>
-              <pre>{pretty(f.phases)}</pre>
-              {f.issues.map((x) => {
-                const file = [x, base + x].find((path) =>
-                  Object.hasOwn(s.artifacts ?? {}, path),
-                );
-                return file ? (
-                  <button className="file" key={x} onClick={() => open(file)}>
+          </div>
+          {Object.keys(data.percentages).length > 0 && (
+            <section className="card padded stack">
+              {Object.entries(data.percentages).map(([key, v]) => (
+                <div key={key}>
+                  <div className="between">
+                    {key}
+                    <b>{v === null ? "未采集" : v.toFixed(2) + "%"}</b>
+                  </div>
+                  {v !== null && (
+                    <div className="bar">
+                      <div style={{ width: v + "%" }} />
+                    </div>
+                  )}
+                </div>
+              ))}
+            </section>
+          )}
+          {data.sections.map((section, index) => (
+            <details key={index} className="card padded">
+              <summary>{section.title}</summary>
+              <pre>{section.detail}</pre>
+              {filesEnabled &&
+                section.links.map((path) => (
+                  <button
+                    className="file"
+                    key={path}
+                    onClick={() => open(path)}
+                  >
                     <Icon name="file" />
-                    {x}
+                    {path}
                   </button>
-                ) : (
-                  <p key={x}>{x}</p>
-                );
-              })}
+                ))}
             </details>
           ))}
         </>
       )}
       <section className="card padded">
         <h3>验收产物</h3>
-        <Artifacts s={s} open={open} />
+        {filesEnabled ? (
+          <Artifacts s={s} open={open} />
+        ) : (
+          <small>服务器未提供产物预览</small>
+        )}
       </section>
       {!data && (
         <small>

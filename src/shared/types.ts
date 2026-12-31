@@ -1,5 +1,12 @@
 /** Desktop contracts for one project Global and its independent Super/Sub pages. */
+export interface LocalRuntime {
+  kind: "bundled" | "installed" | "caller" | "development";
+  python: string;
+  source: string;
+  version: string;
+}
 export interface ProjectSettings {
+  useDefault?: true;
   python: string;
   source: string;
   project: string;
@@ -7,7 +14,18 @@ export interface ProjectSettings {
   config: string;
   toolPath: string;
 }
+export interface Endpoint {
+  target: string;
+  workspace: string;
+}
+export interface AttachSettings extends Endpoint {
+  password: string;
+}
+export type Recent = ProjectSettings | Endpoint;
 export interface Connection {
+  attached?: Endpoint;
+  capabilities: string[];
+  protocol: number;
   id: string;
   project: string;
   version: string;
@@ -15,6 +33,12 @@ export interface Connection {
 export interface Preferences {
   project: ProjectSettings | null;
   defaults: ProjectSettings;
+  runtime?: LocalRuntime;
+  activeProject?: ProjectSettings;
+  recent?: Recent[];
+  saved?: Recent[];
+  active?: Connection;
+  initial?: { project: string } | { target: string };
 }
 export interface InboxMessage {
   id: string;
@@ -250,6 +274,12 @@ export interface Request extends PageTarget {
   connectionId: string;
   action:
     | "catalog"
+    | "related"
+    | "pending"
+    | "submission"
+    | "dismiss"
+    | "result"
+    | "operations"
     | "issues"
     | "start"
     | "history"
@@ -284,10 +314,14 @@ export interface Request extends PageTarget {
   workflow?: LaunchRequest;
   index?: number;
   query?: string;
+  filter?: string;
+  requestIds?: string[];
 }
 export type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 export interface DesktopAPI {
+  manage(input: { item: Recent; remove: boolean }): Promise<Reply<Preferences>>;
   preferences(): Promise<Reply<Preferences>>;
+  attach(input: AttachSettings): Promise<Reply<Connection>>;
   launch(input: ProjectSettings): Promise<Reply<Connection>>;
   stop(id: string): Promise<Reply<void>>;
   request<T = unknown>(input: Request): Promise<Reply<T>>;
